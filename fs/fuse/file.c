@@ -1282,6 +1282,7 @@ static int fuse_get_user_pages(struct fuse_req *req, struct iov_iter *ii,
 		nbytes += frag_size;
 	}
 
+	req->user_pages = true;
 	if (write)
 		req->in.argpages = 1;
 	else
