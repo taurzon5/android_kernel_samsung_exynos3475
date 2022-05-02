@@ -23,6 +23,7 @@
 #include <net/inet_hashtables.h>
 #include <net/secure_seq.h>
 #include <net/ip.h>
+#include <net/tcp.h>
 
 /*
  * Allocate and initialize a new local port bind bucket.
@@ -405,7 +406,7 @@ not_unique:
 	return -EADDRNOTAVAIL;
 }
 
-static inline u32 inet_sk_port_offset(const struct sock *sk)
+static inline u64 inet_sk_port_offset(const struct sock *sk)
 {
 	const struct inet_sock *inet = inet_sk(sk);
 	return secure_ipv4_port_ephemeral(inet->inet_rcv_saddr,
@@ -491,8 +492,48 @@ void inet_unhash(struct sock *sk)
 }
 EXPORT_SYMBOL_GPL(inet_unhash);
 
+/* RFC 6056 3.3.4.  Algorithm 4: Double-Hash Port Selection Algorithm
+ * Note that we use 32bit integers (vs RFC 'short integers')
+ * because 2^16 is not a multiple of num_ephemeral and this
+ * property might be used by clever attacker.
+ * RFC claims using TABLE_LENGTH=10 buckets gives an improvement, though
+ * attacks were since demonstrated, thus we use 65536 instead to really
+ * give more isolation and privacy, at the expense of 256kB of kernel
+ * memory.
+ */
+#define INET_TABLE_PERTURB_SHIFT 16
+#define INET_TABLE_PERTURB_SIZE (1 << INET_TABLE_PERTURB_SHIFT)
+static u32 *table_perturb;
+static int table_perturb_ready;
+static DEFINE_MUTEX(table_perturb_mutex);
+
+/*
+ * 3.10 has no net_get_random_once(): fill the table with random bytes on
+ * first use (like upstream), from process context before bottom halves are
+ * disabled, in pieces with cond_resched() since 3.10's get_random_bytes()
+ * is slow for 256kB.  Callers are connect() paths holding the socket lock.
+ */
+static void table_perturb_init_once(void)
+{
+	unsigned int done;
+
+	if (likely(smp_load_acquire(&table_perturb_ready)))
+		return;
+
+	mutex_lock(&table_perturb_mutex);
+	if (!table_perturb_ready) {
+		for (done = 0; done < INET_TABLE_PERTURB_SIZE;
+		     done += PAGE_SIZE / sizeof(*table_perturb)) {
+			get_random_bytes(table_perturb + done, PAGE_SIZE);
+			cond_resched();
+		}
+		smp_store_release(&table_perturb_ready, 1);
+	}
+	mutex_unlock(&table_perturb_mutex);
+}
+
 int __inet_hash_connect(struct inet_timewait_death_row *death_row,
-		struct sock *sk, u32 port_offset,
+		struct sock *sk, u64 port_offset,
 		int (*check_established)(struct inet_timewait_death_row *,
 			struct sock *, __u16, struct inet_timewait_sock **),
 		int (*hash)(struct sock *sk, struct inet_timewait_sock *twp))
@@ -507,12 +548,15 @@ int __inet_hash_connect(struct inet_timewait_death_row *death_row,
 
 	if (!snum) {
 		int i, remaining, low, high, port;
-		static u32 hint;
-		u32 offset = hint + port_offset;
+		u32 offset, index;
 		struct inet_timewait_sock *tw = NULL;
 
 		inet_get_local_port_range(&low, &high);
 		remaining = (high - low) + 1;
+
+		table_perturb_init_once();
+		index = port_offset & (INET_TABLE_PERTURB_SIZE - 1);
+		offset = READ_ONCE(table_perturb[index]) + (port_offset >> 32);
 
 		local_bh_disable();
 		for (i = 1; i <= remaining; i++) {
@@ -559,7 +603,15 @@ int __inet_hash_connect(struct inet_timewait_death_row *death_row,
 		return -EADDRNOTAVAIL;
 
 ok:
-		hint += i;
+		/* Here we want to add a little bit of randomness to the next
+		 * source port that will be chosen. We use a max() with a random
+		 * here so that on low contention the randomness is maximal and
+		 * on high contention it may be inexistent.  (3.10 steps ports
+		 * by one, not by two as the upstream parity scan does.)
+		 */
+		i = max_t(int, i, prandom_u32() & 15);
+		WRITE_ONCE(table_perturb[index],
+			   READ_ONCE(table_perturb[index]) + i);
 
 		/* Head lock still held and bh's disabled */
 		inet_bind_hash(sk, tb, port);
@@ -621,5 +673,14 @@ void inet_hashinfo_init(struct inet_hashinfo *h)
 		INIT_HLIST_NULLS_HEAD(&h->listening_hash[i].head,
 				      i + LISTENING_NULLS_BASE);
 		}
+
+	if (h != &tcp_hashinfo)
+		return;
+
+	/* this one is used for source ports of outgoing connections */
+	table_perturb = kmalloc_array(INET_TABLE_PERTURB_SIZE,
+				      sizeof(*table_perturb), GFP_KERNEL);
+	if (!table_perturb)
+		panic("TCP: failed to alloc table_perturb");
 }
 EXPORT_SYMBOL_GPL(inet_hashinfo_init);
