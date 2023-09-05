@@ -313,6 +313,8 @@ static struct sk_buff *igmpv3_newpack(struct net_device *dev, int size)
 	int hlen = LL_RESERVED_SPACE(dev);
 	int tlen = dev->needed_tailroom;
 
+	/* IP_MAX_MTU (0xFFF0) is private to net/ipv4/route.c in 3.10 */
+	size = min_t(unsigned int, size, 0xFFF0);
 	while (1) {
 		skb = alloc_skb(size + hlen + tlen,
 				GFP_ATOMIC | __GFP_NOWARN);
