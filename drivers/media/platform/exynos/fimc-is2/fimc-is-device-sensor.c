@@ -778,6 +778,7 @@ static void fimc_is_sensor_control(struct work_struct *data)
 static int fimc_is_sensor_notify_by_fstr(struct fimc_is_device_sensor *device, void *arg)
 {
 	int ret = 0;
+	unsigned long flags;
 	struct fimc_is_framemgr *framemgr;
 	struct fimc_is_frame *frame;
 
@@ -793,7 +794,7 @@ static int fimc_is_sensor_notify_by_fstr(struct fimc_is_device_sensor *device, v
 			wake_up(&device->instant_wait);
 	}
 
-	framemgr_e_barrier(framemgr, FMGR_IDX_28);
+	framemgr_e_barrier_irqs(framemgr, FMGR_IDX_28, flags);
 
 	frame = peek_frame(framemgr, FS_PROCESS);
 	if (frame) {
@@ -836,7 +837,7 @@ static int fimc_is_sensor_notify_by_fstr(struct fimc_is_device_sensor *device, v
 	}
 #endif
 
-	framemgr_x_barrier(framemgr, FMGR_IDX_28);
+	framemgr_x_barrier_irqr(framemgr, FMGR_IDX_28, flags);
 
 	return ret;
 }

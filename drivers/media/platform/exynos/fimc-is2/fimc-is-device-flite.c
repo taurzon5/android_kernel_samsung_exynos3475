@@ -1397,6 +1397,7 @@ void tasklet_flite_str3(unsigned long data)
 
 static void tasklet_flite_end0(unsigned long data)
 {
+	unsigned long flags;
 	struct fimc_is_device_flite *flite;
 	struct fimc_is_framemgr *framemgr;
 	struct fimc_is_frame *frame;
@@ -1435,7 +1436,7 @@ static void tasklet_flite_end0(unsigned long data)
 	if (flite_hw_check_ovf_interrupt_source(flite->base_reg))
 		flite_hw_set_ovf_interrupt_source(flite->base_reg);
 
-	framemgr_e_barrier(framemgr, FMGR_IDX_11);
+	framemgr_e_barrier_irqs(framemgr, FMGR_IDX_11, flags);
 
 	if (test_bit(bdone, &flite->state)) {
 		frame = peek_frame(framemgr, FS_PROCESS);
@@ -1489,7 +1490,7 @@ static void tasklet_flite_end0(unsigned long data)
 		}
 	}
 
-	framemgr_x_barrier(framemgr, FMGR_IDX_11);
+	framemgr_x_barrier_irqr(framemgr, FMGR_IDX_11, flags);
 
 #ifdef ENABLE_FLITE_OVERFLOW_STOP
 ovf_exit:
@@ -1516,6 +1517,7 @@ static void tasklet_flite_end0_chk(unsigned long data)
 
 static void tasklet_flite_end1(unsigned long data)
 {
+	unsigned long flags;
         struct fimc_is_device_flite *flite;
         struct fimc_is_framemgr *framemgr;
         struct fimc_is_frame *frame;
@@ -1536,7 +1538,7 @@ static void tasklet_flite_end1(unsigned long data)
         pr_info("E%d\n", atomic_read(&flite->fcount));
 #endif
 
-	framemgr_e_barrier(framemgr, FMGR_IDX_12);
+	framemgr_e_barrier_irqs(framemgr, FMGR_IDX_12, flags);
 
 	if (flite_hw_get_output_dma(flite->base_reg)) {
 		if (framemgr->queued_count[FS_PROCESS] == 2) {
@@ -1573,7 +1575,7 @@ static void tasklet_flite_end1(unsigned long data)
 		}
 	}
 
-        framemgr_x_barrier(framemgr, FMGR_IDX_12);
+        framemgr_x_barrier_irqr(framemgr, FMGR_IDX_12, flags);
 
 	v4l2_subdev_notify(subdev, FLITE_NOTIFY_FEND, frame_done);
 }
@@ -1656,6 +1658,28 @@ static inline void notify_fcount(struct fimc_is_device_flite *flite)
 #endif
 }
 
+/*
+ * The 4EC rear sensor's first frame after a still-capture start is truncated and gets no frame
+ * end interrupt. The hardware then drops the output DMA enable, the full frames that follow are
+ * not written and the single capture buffer comes back holding only that partial frame (the
+ * picture is valid for the first ~300 lines and the rest is empty). When a frame end is lost on a
+ * large frame, re-arm the output DMA so the next full frame is written into the buffer.
+ * Runs in the hard interrupt handler, so the other users of the lock must disable interrupts.
+ */
+static void flite_rearm_output_dma(struct fimc_is_device_flite *flite)
+{
+	struct fimc_is_framemgr *framemgr = flite->framemgr;
+	struct fimc_is_frame *frame;
+
+	framemgr_e_barrier(framemgr, FMGR_IDX_12);
+	frame = peek_frame(framemgr, FS_PROCESS);
+	if (frame) {
+		flite_s_buffer_addr(flite, 0, frame->dvaddr_buffer[0]);
+		flite_hw_set_output_dma(flite->base_reg, true);
+	}
+	framemgr_x_barrier(framemgr, FMGR_IDX_12);
+}
+
 irqreturn_t fimc_is_flite_isr_1slot(int irq, void *data)
 {
         u32 status, status1, status2, i;
@@ -1723,6 +1747,8 @@ irqreturn_t fimc_is_flite_isr_1slot(int irq, void *data)
 		        if (flite->sw_checker != EXPECT_FRAME_START) {
 			        warn("[CamIF%d] Lost end interupt\n",
 				        flite->instance);
+				if (flite->image.window.width > 1600)
+					flite_rearm_output_dma(flite);
 			        goto clear_status;
 			}
 #ifdef DBG_FLITEISR
