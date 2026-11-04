@@ -23,6 +23,7 @@
 #include <linux/i2c.h>
 #include <linux/miscdevice.h>
 #include <linux/interrupt.h>
+#include <linux/fb.h>
 #ifdef CONFIG_HAS_EARLYSUSPEND
 #include <linux/earlysuspend.h>
 #endif
@@ -630,6 +631,8 @@ struct bt532_ts_info {
 #ifdef CONFIG_HAS_EARLYSUSPEND
 	struct early_suspend			early_suspend;
 #endif
+	struct notifier_block			fb_notif;
+	struct workqueue_struct			*fb_wq;
 	struct semaphore				raw_data_lock;
 	u16								touch_mode;
 	s16								cur_data[MAX_TRAW_DATA_SZ];
@@ -2256,6 +2259,10 @@ fail_late_resume:
 	zinitix_printk("failed to late resume\n");
 	enable_irq(info->irq);
 	info->work_state = NOTHING;
+#if ESD_TIMER_INTERVAL
+	/* let the ESD watchdog retry, otherwise touch stays dead */
+	esd_timer_start(CHECK_ESD_TIMER, info);
+#endif
 	up(&info->work_lock);
 	return 0;
 }
@@ -2297,6 +2304,57 @@ static void bt532_ts_close(struct input_dev *dev)
 	zinitix_debug_msg("bt532_ts_close--\n");
 	up(&info->work_lock);
 	return;
+}
+
+/*
+ * Nothing in userspace writes the input "enabled" node on this ROM, so the
+ * controller was never told the screen went off.  It kept running through
+ * deep sleep and its ESD watchdog power-cycled it a few seconds after every
+ * wake, leaving touch unresponsive until then.  Follow the display here.
+ */
+struct bt532_fb_work {
+	struct work_struct work;
+	bool on;
+};
+
+static void bt532_fb_work_fn(struct work_struct *work)
+{
+	struct bt532_fb_work *fw = container_of(work, struct bt532_fb_work, work);
+
+	if (fw->on) {
+		zinitix_printk("screen on, resume touch\n");
+		bt532_ts_open(NULL);
+	} else {
+		zinitix_printk("screen off, suspend touch\n");
+		bt532_ts_close(NULL);
+	}
+	kfree(fw);
+}
+
+static int bt532_fb_notifier(struct notifier_block *nb,
+			unsigned long event, void *data)
+{
+	struct bt532_ts_info *info = container_of(nb, struct bt532_ts_info, fb_notif);
+	struct fb_event *evdata = data;
+	struct bt532_fb_work *fw;
+	int blank;
+
+	if (event != FB_EVENT_BLANK || !evdata || !evdata->data ||
+			!evdata->info || evdata->info->node != 0)
+		return 0;
+
+	blank = *(int *)evdata->data;
+	if (blank != FB_BLANK_UNBLANK && blank != FB_BLANK_POWERDOWN)
+		return 0;
+
+	fw = kzalloc(sizeof(*fw), GFP_ATOMIC);
+	if (!fw)
+		return 0;
+	INIT_WORK(&fw->work, bt532_fb_work_fn);
+	fw->on = (blank == FB_BLANK_UNBLANK);
+	queue_work(info->fb_wq, &fw->work);
+
+	return 0;
 }
 #endif	/* CONFIG_INPUT_ENABLED */
 
@@ -5456,6 +5514,16 @@ static int bt532_ts_probe(struct i2c_client *client,
 	vbus_notifier_register(&info->vbus_nb, tsp_vbus_notification,
 				VBUS_NOTIFY_DEV_CHARGER);
 #endif
+#ifdef CONFIG_INPUT_ENABLED
+	/* last: the error paths above free info */
+	info->fb_wq = alloc_ordered_workqueue("bt532_fb", 0);
+	if (info->fb_wq) {
+		info->fb_notif.notifier_call = bt532_fb_notifier;
+		fb_register_client(&info->fb_notif);
+	} else {
+		tsp_debug_err(true, &client->dev, "no fb workqueue\n");
+	}
+#endif
 
 	return 0;
 
@@ -5496,6 +5564,13 @@ static int bt532_ts_remove(struct i2c_client *client)
 	struct bt532_ts_info *info = i2c_get_clientdata(client);
 	struct bt532_ts_platform_data *pdata = info->pdata;
 
+#ifdef CONFIG_INPUT_ENABLED
+	if (info->fb_wq) {
+		fb_unregister_client(&info->fb_notif);
+		destroy_workqueue(info->fb_wq);
+		info->fb_wq = NULL;
+	}
+#endif
 	disable_irq(info->irq);
 	down(&info->work_lock);
 
