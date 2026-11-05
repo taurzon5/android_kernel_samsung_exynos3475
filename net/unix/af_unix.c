@@ -1541,6 +1541,25 @@ static int unix_attach_fds(struct scm_cookie *scm, struct sk_buff *skb)
 	return max_level;
 }
 
+static void unix_peek_fds(struct scm_cookie *scm, struct sk_buff *skb)
+{
+	scm->fp = scm_fp_dup(UNIXCB(skb).fp);
+
+	/*
+	 * MSG_PEEK does not change the inflight count, yet does install the
+	 * socket into an fd, so it must be serialized with garbage collection.
+	 * A candidate socket must not be reinstalled into a file descriptor
+	 * while collection is in progress. This lock/unlock pair sits between
+	 * incrementing the file count and installing the file into an fd:
+	 *
+	 * If collection starts after it, collection sees the elevated refcount
+	 * and does not mark the socket as a candidate. If collection was already
+	 * running, the pair waits for it to finish before the fd is installed.
+	 */
+	spin_lock(&unix_gc_lock);
+	spin_unlock(&unix_gc_lock);
+}
+
 static int unix_scm_to_skb(struct scm_cookie *scm, struct sk_buff *skb, bool send_fds)
 {
 	int err = 0;
@@ -2025,7 +2044,7 @@ static int unix_dgram_recvmsg(struct kiocb *iocb, struct socket *sock,
 		sk_peek_offset_fwd(sk, size);
 
 		if (UNIXCB(skb).fp)
-			siocb->scm->fp = scm_fp_dup(UNIXCB(skb).fp);
+			unix_peek_fds(siocb->scm, skb);
 	}
 	err = (flags & MSG_TRUNC) ? skb->len - skip : size;
 
@@ -2219,7 +2238,7 @@ again:
 			/* It is questionable, see note in unix_dgram_recvmsg.
 			 */
 			if (UNIXCB(skb).fp)
-				siocb->scm->fp = scm_fp_dup(UNIXCB(skb).fp);
+				unix_peek_fds(siocb->scm, skb);
 
 			if (skip) {
 				sk_peek_offset_fwd(sk, chunk);
