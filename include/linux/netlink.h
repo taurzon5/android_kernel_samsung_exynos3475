@@ -105,6 +105,7 @@ struct netlink_callback {
 	const struct nlmsghdr	*nlh;
 	int			(*dump)(struct sk_buff * skb,
 					struct netlink_callback *cb);
+	int			(*start)(struct netlink_callback *cb);
 	int			(*done)(struct netlink_callback *cb);
 	void			*data;
 	/* the module that dump function belong to */
@@ -125,6 +126,7 @@ struct nlmsghdr *
 __nlmsg_put(struct sk_buff *skb, u32 portid, u32 seq, int type, int len, int flags);
 
 struct netlink_dump_control {
+	int (*start)(struct netlink_callback *);
 	int (*dump)(struct sk_buff *skb, struct netlink_callback *);
 	int (*done)(struct netlink_callback *);
 	void *data;
