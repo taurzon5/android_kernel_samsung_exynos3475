@@ -410,59 +410,35 @@ static int ip_frag_queue(struct ipq *qp, struct sk_buff *skb)
 	}
 
 found:
-	/* We found where to put this one.  Check for overlap with
-	 * preceding fragment, and, if needed, align things so that
-	 * any overlaps are eliminated.
+	/* RFC5722, Section 4, amended by Errata ID : 3089
+	 *                          When reassembling an IPv6 datagram, if
+	 *   one or more its constituent fragments is determined to be an
+	 *   overlapping fragment, the entire datagram (and any constituent
+	 *   fragments) MUST be silently discarded.
+	 *
+	 * We do the same here for IPv4 (and increment an snmp counter) but
+	 * we do not want to drop the whole queue in response to a duplicate
+	 * fragment.
 	 */
-	if (prev) {
-		int i = (FRAG_CB(prev)->offset + prev->len) - offset;
+	err = -EINVAL;
 
-		if (i > 0) {
-			offset += i;
-			err = -EINVAL;
-			if (end <= offset)
-				goto err;
-			err = -ENOMEM;
-			if (!pskb_pull(skb, i))
-				goto err;
-			if (skb->ip_summed != CHECKSUM_UNNECESSARY)
-				skb->ip_summed = CHECKSUM_NONE;
+	/* Is there an overlap with the previous fragment? */
+	if (prev) {
+		int prev_end = FRAG_CB(prev)->offset + prev->len;
+
+		if (prev_end > offset) {
+			if (end <= prev_end)
+				goto err; /* No new data, potential duplicate */
+			goto discard_qp;
 		}
 	}
 
-	err = -ENOMEM;
-
-	while (next && FRAG_CB(next)->offset < end) {
-		int i = end - FRAG_CB(next)->offset; /* overlap is 'i' bytes */
-
-		if (i < next->len) {
-			/* Eat head of the next overlapped fragment
-			 * and leave the loop. The next ones cannot overlap.
-			 */
-			if (!pskb_pull(next, i))
-				goto err;
-			FRAG_CB(next)->offset += i;
-			qp->q.meat -= i;
-			if (next->ip_summed != CHECKSUM_UNNECESSARY)
-				next->ip_summed = CHECKSUM_NONE;
-			break;
-		} else {
-			struct sk_buff *free_it = next;
-
-			/* Old fragment is completely overridden with
-			 * new one drop it.
-			 */
-			next = next->next;
-
-			if (prev)
-				prev->next = next;
-			else
-				qp->q.fragments = next;
-
-			qp->q.meat -= free_it->len;
-			sub_frag_mem_limit(&qp->q, free_it->truesize);
-			kfree_skb(free_it);
-		}
+	/* Is there an overlap with the next fragment? */
+	if (next && FRAG_CB(next)->offset < end) {
+		if (offset == FRAG_CB(next)->offset &&
+		    end <= FRAG_CB(next)->offset + next->len)
+			goto err; /* No new data, potential duplicate */
+		goto discard_qp;
 	}
 
 	FRAG_CB(skb)->offset = offset;
@@ -506,6 +482,10 @@ found:
 	inet_frag_lru_move(&qp->q);
 	return -EINPROGRESS;
 
+discard_qp:
+	ipq_kill(qp);
+	IP_INC_STATS_BH(container_of(qp->q.net, struct net, ipv4.frags),
+			IPSTATS_MIB_REASM_OVERLAPS);
 err:
 	kfree_skb(skb);
 	return err;
