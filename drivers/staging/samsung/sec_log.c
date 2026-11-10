@@ -533,4 +533,38 @@ out:
 	return 0;
 }
 __setup("sec_tima_log=", sec_tima_log_setup);
+#else /* !CONFIG_SEC_DEBUG_TIMA_LOG */
+/*
+ * The bootloader still passes sec_tima_log=<size>@<base> and the secure
+ * world keeps writing its TIMA log there even when the kernel has no TIMA
+ * log support.  Without a reservation that memory goes to the page
+ * allocator and gets overwritten under whatever lands on it (seen as ext4
+ * inode-table pages with a TIMA record over their first 128 bytes, and as
+ * random user-space and kernel crashes).  Reserve it so Linux never uses it.
+ */
+static int __init sec_tima_log_reserve(char *str)
+{
+	unsigned size = memparse(str, &str);
+	unsigned long base = 0;
+
+	if (!size || *str != '@' || kstrtoul(str + 1, 0, &base))
+		goto out;
+
+#ifdef CONFIG_NO_BOOTMEM
+	if (memblock_is_region_reserved(base, size) ||
+	    memblock_reserve(base, size)) {
+#else
+	if (reserve_bootmem(base, size, BOOTMEM_EXCLUSIVE)) {
+#endif
+		pr_err("%s: failed reserving size 0x%x at base 0x%lx\n",
+		       __func__, size, base);
+		goto out;
+	}
+	pr_info("%s: reserved 0x%x at 0x%lx (TIMA log, no kernel support)\n",
+		__func__, size, base);
+	return 1;
+out:
+	return 0;
+}
+__setup("sec_tima_log=", sec_tima_log_reserve);
 #endif /* CONFIG_SEC_DEBUG_TIMA_LOG */
