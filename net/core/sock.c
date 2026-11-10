@@ -1171,7 +1171,9 @@ int sock_getsockopt(struct socket *sock, int level, int optname,
 		struct ucred peercred;
 		if (len > sizeof(peercred))
 			len = sizeof(peercred);
+		spin_lock(&sk->sk_peer_lock);
 		cred_to_ucred(sk->sk_peer_pid, sk->sk_peer_cred, &peercred);
+		spin_unlock(&sk->sk_peer_lock);
 		if (copy_to_user(optval, &peercred, len))
 			return -EFAULT;
 		goto lenout;
@@ -2377,6 +2379,7 @@ void sock_init_data(struct socket *sock, struct sock *sk)
 	sk->sk_frag.offset	=	0;
 	sk->sk_peek_off		=	-1;
 
+	spin_lock_init(&sk->sk_peer_lock);
 	sk->sk_peer_pid 	=	NULL;
 	sk->sk_peer_cred	=	NULL;
 	sk->sk_write_pending	=	0;
