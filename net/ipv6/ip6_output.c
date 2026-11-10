@@ -55,6 +55,7 @@
 #include <net/xfrm.h>
 #include <net/checksum.h>
 #include <linux/mroute6.h>
+#include <linux/siphash.h>
 
 int __ip6_local_out(struct sk_buff *skb)
 {
@@ -543,16 +544,21 @@ static void ip6_copy_metadata(struct sk_buff *to, struct sk_buff *from)
 
 static void ipv6_select_ident(struct frag_hdr *fhdr, struct rt6_info *rt)
 {
-	static u32 ip6_idents_hashrnd __read_mostly;
-	static bool hashrnd_initialized = false;
+	static siphash_key_t ip6_id_key __read_mostly;
+	const struct {
+		struct in6_addr dst;
+		struct in6_addr src;
+	} __aligned(SIPHASH_ALIGNMENT) combined = {
+		.dst = rt->rt6i_dst.addr,
+		.src = rt->rt6i_src.addr,
+	};
 	u32 hash, id;
 
-	if (unlikely(!hashrnd_initialized)) {
-		hashrnd_initialized = true;
-		get_random_bytes(&ip6_idents_hashrnd, sizeof(ip6_idents_hashrnd));
-	}
-	hash = __ipv6_addr_jhash(&rt->rt6i_dst.addr, ip6_idents_hashrnd);
-	hash = __ipv6_addr_jhash(&rt->rt6i_src.addr, hash);
+	/* Note the following code is not safe, but this is okay. */
+	if (unlikely(siphash_key_is_zero(&ip6_id_key)))
+		get_random_bytes(&ip6_id_key, sizeof(ip6_id_key));
+
+	hash = siphash(&combined, sizeof(combined), &ip6_id_key);
 
 	id = ip_idents_reserve(hash, 1);
 	fhdr->identification = htonl(id);
