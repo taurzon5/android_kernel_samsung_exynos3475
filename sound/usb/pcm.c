@@ -376,7 +376,7 @@ static int set_format(struct snd_usb_substream *subs, struct audioformat *fmt)
 			ep = 0x81;
 			iface = usb_ifnum_to_if(dev, 3);
 
-			if (!iface || iface->num_altsetting == 0)
+			if (!iface || iface->num_altsetting < 2)
 				return -EINVAL;
 
 			alts = &iface->altsetting[1];
@@ -390,7 +390,7 @@ static int set_format(struct snd_usb_substream *subs, struct audioformat *fmt)
 			ep = 0x81;
 			iface = usb_ifnum_to_if(dev, 2);
 
-			if (!iface || iface->num_altsetting == 0)
+			if (!iface || iface->num_altsetting < 2)
 				return -EINVAL;
 
 			alts = &iface->altsetting[1];
