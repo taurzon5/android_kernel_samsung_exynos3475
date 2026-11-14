@@ -459,6 +459,8 @@ static void flush_to_ldisc(struct work_struct *work)
 			spin_unlock_irqrestore(&buf->lock, flags);
 			disc->ops->receive_buf(tty, char_buf,
 							flag_buf, count);
+			/* the ldisc has copied the data; wipe our copy */
+			memset(char_buf, 0, count);
 			spin_lock_irqsave(&buf->lock, flags);
 			/* Ldisc or user is trying to flush the buffers.
 			   We may have a deferred request to flush the
