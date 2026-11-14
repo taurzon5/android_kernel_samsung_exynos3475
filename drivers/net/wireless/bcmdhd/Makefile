@@ -336,6 +336,9 @@ endif
 
 ifneq ($(CONFIG_BCM43454),)
   DHDCFLAGS += -DBCM43454_CHIP -DHW_OOB
+  # cfg80211 scheduled scan (firmware PNO): Android 11 has no software PNO,
+  # so without it Wi-Fi never rescans while the screen is off
+  DHDCFLAGS += -DWL_SCHED_SCAN
   DHDCFLAGS += -DSUPPORT_MULTIPLE_REVISION -DSUPPORT_MULTIPLE_BOARD_REV_FROM_DT
   DHDCFLAGS += -DUSE_CID_CHECK
   DHDCFLAGS += -DENABLE_BCN_LI_BCN_WAKEUP

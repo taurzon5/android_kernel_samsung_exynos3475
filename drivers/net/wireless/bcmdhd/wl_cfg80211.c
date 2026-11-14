@@ -7730,8 +7730,11 @@ wl_cfg80211_sched_scan_start(struct wiphy *wiphy,
 		request->n_ssids, pno_time, pno_repeat, pno_freq_expo_max));
 
 
-	if (!request->n_ssids || !request->n_match_sets) {
-		WL_ERR(("Invalid sched scan req!! n_ssids:%d \n", request->n_ssids));
+	/* wificond only lists hidden networks in ssids; match_sets carry every
+	 * saved network, and only match_sets are used below.
+	 */
+	if (!request->n_match_sets) {
+		WL_ERR(("Invalid sched scan req!! n_match_sets:%d \n", request->n_match_sets));
 		return -EINVAL;
 	}
 
@@ -10426,7 +10429,7 @@ wl_notify_sched_scan_results(struct bcm_cfg80211 *cfg, struct net_device *ndev,
 	int channel_req = 0;
 	int band = 0;
 	struct wl_pfn_scanresults *pfn_result = (struct wl_pfn_scanresults *)data;
-	int n_pfn_results = pfn_result->count;
+	int n_pfn_results;
 
 	WL_DBG(("Enter\n"));
 
@@ -10439,6 +10442,7 @@ wl_notify_sched_scan_results(struct bcm_cfg80211 *cfg, struct net_device *ndev,
 		       PFN_SCANRESULT_VERSION));
 		return 0;
 	}
+	n_pfn_results = pfn_result->count;
 	WL_PNO((">>> PFN NET FOUND event. count:%d \n", n_pfn_results));
 	if (n_pfn_results > 0) {
 		int i;
