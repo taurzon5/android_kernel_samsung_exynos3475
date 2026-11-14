@@ -3136,6 +3136,12 @@ static int ext4_rename(struct inode *old_dir, struct dentry *old_dentry,
 		goto end_rename;
 
 	new_inode = new_dentry->d_inode;
+	if (new_inode && new_inode->i_nlink == 0) {
+		EXT4_ERROR_INODE(new_inode,
+				 "target of rename is already freed");
+		retval = -EIO;
+		goto end_rename;
+	}
 #ifdef CONFIG_SDCARD_FS_CI_SEARCH
 	new_bh = ext4_find_entry(new_dir, &new_dentry->d_name,
 				 &new_de, &new_inlined, NULL);
