@@ -200,8 +200,21 @@ void ext4_init_block_bitmap(struct super_block *sb, struct buffer_head *bh,
 	memset(bh->b_data, 0, sb->s_blocksize);
 
 	bit_max = ext4_num_base_meta_clusters(sb, block_group);
-	if ((bit_max >> 3) >= bh->b_size)
-		return -EIO;
+	if ((bit_max >> 3) >= bh->b_size) {
+		/*
+		 * Corrupt group: handle it like a bad checksum above and
+		 * mark all blocks used, so the bitmap is never written
+		 * past its buffer and nothing is allocated from the group.
+		 */
+		ext4_error(sb, "Invalid number of metadata clusters %u "
+			   "for group %u", bit_max, block_group);
+		ext4_free_group_clusters_set(sb, gdp, 0);
+		ext4_free_inodes_set(sb, gdp, 0);
+		ext4_itable_unused_set(sb, gdp, 0);
+		memset(bh->b_data, 0xff, sb->s_blocksize);
+		ext4_block_bitmap_csum_set(sb, block_group, gdp, bh);
+		return;
+	}
 
 	for (bit = 0; bit < bit_max; bit++)
 		ext4_set_bit(bit, bh->b_data);
