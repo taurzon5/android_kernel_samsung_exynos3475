@@ -113,6 +113,16 @@ static inline int tty_put_user(struct tty_struct *tty, unsigned char x,
 	return put_user(x, ptr);
 }
 
+/* If we are not echoing the data, perhaps this is a secret so erase it */
+static inline void zero_buffer(struct tty_struct *tty, u8 *buffer, int size)
+{
+	bool icanon = !!L_ICANON(tty);
+	bool no_echo = !L_ECHO(tty);
+
+	if (icanon && no_echo)
+		memset(buffer, 0x00, size);
+}
+
 /**
  *	n_tty_set__room	-	receive space
  *	@tty: terminal
@@ -1712,6 +1722,7 @@ static int copy_from_read_buf(struct tty_struct *tty,
 			ldata->read_buf[ldata->read_tail] == EOF_CHAR(tty);
 		tty_audit_add_data(tty, &ldata->read_buf[ldata->read_tail], n,
 				ldata->icanon);
+		zero_buffer(tty, &ldata->read_buf[ldata->read_tail], n);
 		raw_spin_lock_irqsave(&ldata->read_lock, flags);
 		ldata->read_tail = (ldata->read_tail + n) & (N_TTY_BUF_SIZE-1);
 		ldata->read_cnt -= n;
@@ -1907,6 +1918,8 @@ do_it_again:
 				eol = test_and_clear_bit(ldata->read_tail,
 						ldata->read_flags);
 				c = ldata->read_buf[ldata->read_tail];
+				/* canonical mode: wipe it if not echoing */
+				zero_buffer(tty, &ldata->read_buf[ldata->read_tail], 1);
 				ldata->read_tail = ((ldata->read_tail+1) &
 						  (N_TTY_BUF_SIZE-1));
 				ldata->read_cnt--;
