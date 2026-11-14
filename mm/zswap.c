@@ -755,6 +755,8 @@ static int zswap_get_swap_cache_page(swp_entry_t entry,
 		err = swapcache_prepare(entry);
 		if (err == -EEXIST) { /* seems racy */
 			radix_tree_preload_end();
+			/* let the holder of SWAP_HAS_CACHE run, see read_swap_cache_async() */
+			schedule_timeout_uninterruptible(1);
 			continue;
 		}
 		if (err) { /* swp entry is obsolete ? */

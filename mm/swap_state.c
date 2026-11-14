@@ -353,8 +353,15 @@ struct page *read_swap_cache_async(swp_entry_t entry, gfp_t gfp_mask,
 			 * busy looping, we just conditionally invoke the
 			 * scheduler here, if there are some more important
 			 * tasks to run.
+			 *
+			 * cond_resched() is not enough: with CONFIG_PREEMPT a
+			 * higher-priority task (e.g. a priority-boosted binder
+			 * thread) spinning here never lets the lower-priority
+			 * holder of SWAP_HAS_CACHE on this CPU run, which is a
+			 * livelock that ends in a soft-lockup panic. Sleep for a
+			 * tick instead (upstream 029c4628b2eb).
 			 */
-			cond_resched();
+			schedule_timeout_uninterruptible(1);
 			continue;
 		}
 		if (err) {		/* swp entry is obsolete ? */
