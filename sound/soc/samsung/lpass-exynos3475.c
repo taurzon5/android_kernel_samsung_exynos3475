@@ -68,6 +68,18 @@ void __iomem *lpass_cmu_save[] = {
 
 static void lpass_enable_pll(bool on)
 {
+	/*
+	 * Track the PLL state: at probe the runtime-PM suspend path can disable
+	 * clocks that were never enabled, which trips the clk core's
+	 * prepare_count/enable_count warnings (clk.c:689, :780) three times
+	 * per boot.  A repeated request is a no-op.
+	 */
+	static bool pll_on;
+
+	if (on == pll_on)
+		return;
+	pll_on = on;
+
 	if (on) {
 		clk_prepare_enable(lpass_cmu.clk_aclk_aud);
 		clk_prepare_enable(lpass_cmu.clk_fout_aud_pll);
