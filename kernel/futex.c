@@ -674,8 +674,64 @@ static void wait_for_owner_exiting(int ret, struct task_struct *exiting)
  * [10] There is no transient state which leaves owner and user space
  *	TID out of sync.
  */
+static int handle_exit_race(u32 __user *uaddr, u32 uval,
+			    struct task_struct *tsk)
+{
+	u32 uval2;
+
+	/*
+	 * If the futex exit state is not yet FUTEX_STATE_DEAD, tell the
+	 * caller that the alleged owner is busy.
+	 */
+	if (tsk && tsk->futex_state != FUTEX_STATE_DEAD)
+		return -EBUSY;
+
+	/*
+	 * Reread the user space value to handle the following situation:
+	 *
+	 * CPU0				CPU1
+	 *
+	 * sys_exit()			sys_futex()
+	 *  do_exit()			 futex_lock_pi()
+	 *                                futex_lock_pi_atomic()
+	 *   exit_signals(tsk)		    No waiters:
+	 *    tsk->flags |= PF_EXITING;	    *uaddr == 0x00000PID
+	 *  mm_release(tsk)		    Set waiter bit
+	 *   exit_robust_list(tsk) {	    *uaddr = 0x80000PID;
+	 *      Set owner died		    lookup_pi_state() {
+	 *    *uaddr = 0xC0000000;	     tsk = get_task(PID);
+	 *   }				     if (!tsk->flags & PF_EXITING) {
+	 *  ...				       attach();
+	 *  tsk->futex_state =               } else {
+	 *	FUTEX_STATE_DEAD;              if (tsk->futex_state !=
+	 *					  FUTEX_STATE_DEAD)
+	 *				         return -EAGAIN;
+	 *				       return -ESRCH; <--- FAIL
+	 *				     }
+	 *
+	 * Returning ESRCH unconditionally is wrong here because the
+	 * user space value has been changed by the exiting task.
+	 *
+	 * The same logic applies to the case where the exiting task is
+	 * already gone.
+	 */
+	if (get_futex_value_locked(&uval2, uaddr))
+		return -EFAULT;
+
+	/* If the user space value has changed, try again. */
+	if (uval2 != uval)
+		return -EAGAIN;
+
+	/*
+	 * The exiting task did not have a robust list, the robust list was
+	 * corrupted or the user space value in *uaddr is simply bogus.
+	 * Give up and tell user space.
+	 */
+	return -ESRCH;
+}
+
 static int
-lookup_pi_state(u32 uval, struct futex_hash_bucket *hb,
+lookup_pi_state(u32 __user *uaddr, u32 uval, struct futex_hash_bucket *hb,
 		union futex_key *key, struct futex_pi_state **ps,
 		struct task_struct *task, struct task_struct **exiting)
 {
@@ -783,7 +839,7 @@ lookup_pi_state(u32 uval, struct futex_hash_bucket *hb,
 		return -ESRCH;
 	p = futex_find_get_task(pid);
 	if (!p)
-		return -ESRCH;
+		return handle_exit_race(uaddr, uval, NULL);
 
 	if (!p->mm) {
 		put_task_struct(p);
@@ -802,7 +858,7 @@ lookup_pi_state(u32 uval, struct futex_hash_bucket *hb,
 		 * FUTEX_STATE_DEAD, we know that the task has finished
 		 * the cleanup:
 		 */
-		int ret = (p->futex_state == FUTEX_STATE_DEAD) ? -ESRCH : -EBUSY;
+		int ret = handle_exit_race(uaddr, uval, p);
 
 		raw_spin_unlock_irq(&p->pi_lock);
 		/*
@@ -946,9 +1002,11 @@ retry:
 
 	/*
 	 * We dont have the lock. Look up the PI state (or create it if
-	 * we are the first waiter):
+	 * we are the first waiter). Hand in the value we just stored
+	 * (with FUTEX_WAITERS set) so that handle_exit_race() compares
+	 * against what is in user space now:
 	 */
-	ret = lookup_pi_state(uval, hb, key, ps, task, exiting);
+	ret = lookup_pi_state(uaddr, newval, hb, key, ps, task, exiting);
 
 	if (unlikely(ret)) {
 		switch (ret) {
@@ -1560,8 +1618,8 @@ retry_private:
 			 * rereading and handing potential crap to
 			 * lookup_pi_state.
 			 */
-			ret = lookup_pi_state(ret, hb2, &key2, &pi_state, NULL,
-					      &exiting);
+			ret = lookup_pi_state(uaddr2, ret, hb2, &key2, &pi_state,
+					      NULL, &exiting);
 		}
 
 		switch (ret) {
