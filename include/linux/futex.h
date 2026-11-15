@@ -58,7 +58,13 @@ union futex_key {
 #define FUTEX_KEY_INIT (union futex_key) { .both = { .ptr = NULL } }
 
 #ifdef CONFIG_FUTEX
+enum {
+	FUTEX_STATE_OK,
+	FUTEX_STATE_DEAD,
+};
+
 void futex_init_task(struct task_struct *tsk);
+void futex_exit_done(struct task_struct *tsk);
 void futex_mm_release(struct task_struct *tsk);
 #ifdef CONFIG_HAVE_FUTEX_CMPXCHG
 #define futex_cmpxchg_enabled 1
@@ -67,6 +73,7 @@ extern int futex_cmpxchg_enabled;
 #endif
 #else
 static inline void futex_init_task(struct task_struct *tsk) { }
+static inline void futex_exit_done(struct task_struct *tsk) { }
 static inline void futex_mm_release(struct task_struct *tsk) { }
 #endif
 #endif
