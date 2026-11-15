@@ -302,6 +302,12 @@ static void dentry_iput(struct dentry * dentry)
 	if (inode) {
 		dentry->d_inode = NULL;
 		hlist_del_init(&dentry->d_u.d_alias);
+		/*
+		 * RCU pathwalk can start at (or jump into) an unhashed
+		 * dentry, so the final kill must invalidate ->d_seq even
+		 * when __d_drop() had nothing to do.
+		 */
+		dentry_rcuwalk_barrier(dentry);
 		spin_unlock(&dentry->d_lock);
 		spin_unlock(&inode->i_lock);
 		if (!inode->i_nlink)
