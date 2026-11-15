@@ -1022,6 +1022,10 @@ static ssize_t hid_debug_events_read(struct file *file, char __user *buffer,
 	int ret = 0, len;
 	DECLARE_WAITQUEUE(wait, current);
 
+	/* a zero-length read would spin in the loop below forever */
+	if (!count)
+		return 0;
+
 	mutex_lock(&list->read_mutex);
 	while (ret == 0) {
 		if (list->head == list->tail) {
@@ -1081,7 +1085,8 @@ copy_rest:
 				ret = -EFAULT;
 				goto out;
 			}
-			list->head = 0;
+			/* only wrap once the tail end has really been read */
+			list->head = (list->head + len) % HID_DEBUG_BUFSIZE;
 			ret += len;
 			count -= len;
 			if (count > 0)
