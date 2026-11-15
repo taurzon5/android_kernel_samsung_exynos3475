@@ -651,12 +651,18 @@ struct file *fget(unsigned int fd)
 	struct files_struct *files = current->files;
 
 	rcu_read_lock();
+loop:
 	file = fcheck_files(files, fd);
 	if (file) {
 		/* File object ref couldn't be taken */
 		if (file->f_mode & FMODE_PATH ||
 		    !atomic_long_inc_not_zero(&file->f_count))
 			file = NULL;
+		else if (fcheck_files(files, fd) != file) {
+			/* raced with close() of this fd: drop it and retry */
+			fput(file);
+			goto loop;
+		}
 	}
 	rcu_read_unlock();
 
@@ -671,11 +677,17 @@ struct file *fget_raw(unsigned int fd)
 	struct files_struct *files = current->files;
 
 	rcu_read_lock();
+loop:
 	file = fcheck_files(files, fd);
 	if (file) {
 		/* File object ref couldn't be taken */
 		if (!atomic_long_inc_not_zero(&file->f_count))
 			file = NULL;
+		else if (fcheck_files(files, fd) != file) {
+			/* raced with close() of this fd: drop it and retry */
+			fput(file);
+			goto loop;
+		}
 	}
 	rcu_read_unlock();
 
@@ -712,12 +724,18 @@ struct file *fget_light(unsigned int fd, int *fput_needed)
 			file = NULL;
 	} else {
 		rcu_read_lock();
+loop:
 		file = fcheck_files(files, fd);
 		if (file) {
 			if (!(file->f_mode & FMODE_PATH) &&
-			    atomic_long_inc_not_zero(&file->f_count))
+			    atomic_long_inc_not_zero(&file->f_count)) {
+				if (fcheck_files(files, fd) != file) {
+					/* raced with close() of this fd */
+					fput(file);
+					goto loop;
+				}
 				*fput_needed = 1;
-			else
+			} else
 				/* Didn't get the reference, someone's freed */
 				file = NULL;
 		}
@@ -738,11 +756,17 @@ struct file *fget_raw_light(unsigned int fd, int *fput_needed)
 		file = fcheck_files(files, fd);
 	} else {
 		rcu_read_lock();
+loop:
 		file = fcheck_files(files, fd);
 		if (file) {
-			if (atomic_long_inc_not_zero(&file->f_count))
+			if (atomic_long_inc_not_zero(&file->f_count)) {
+				if (fcheck_files(files, fd) != file) {
+					/* raced with close() of this fd */
+					fput(file);
+					goto loop;
+				}
 				*fput_needed = 1;
-			else
+			} else
 				/* Didn't get the reference, someone's freed */
 				file = NULL;
 		}
