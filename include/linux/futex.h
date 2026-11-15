@@ -65,7 +65,8 @@ enum {
 
 void futex_init_task(struct task_struct *tsk);
 void futex_exit_done(struct task_struct *tsk);
-void futex_mm_release(struct task_struct *tsk);
+void futex_exit_release(struct task_struct *tsk);
+void futex_exec_release(struct task_struct *tsk);
 #ifdef CONFIG_HAVE_FUTEX_CMPXCHG
 #define futex_cmpxchg_enabled 1
 #else
@@ -74,6 +75,7 @@ extern int futex_cmpxchg_enabled;
 #else
 static inline void futex_init_task(struct task_struct *tsk) { }
 static inline void futex_exit_done(struct task_struct *tsk) { }
-static inline void futex_mm_release(struct task_struct *tsk) { }
+static inline void futex_exit_release(struct task_struct *tsk) { }
+static inline void futex_exec_release(struct task_struct *tsk) { }
 #endif
 #endif
