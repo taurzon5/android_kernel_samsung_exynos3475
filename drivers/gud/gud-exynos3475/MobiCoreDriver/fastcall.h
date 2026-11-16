@@ -22,7 +22,7 @@
 	defined(__GNUC_MINOR__) && \
 	defined(__GNUC_PATCHLEVEL__) && \
 	((__GNUC__ * 10000 + __GNUC_MINOR__ * 100 + __GNUC_PATCHLEVEL__)) \
-	>= 40502
+	>= 40502 || defined(__clang__)
 #ifndef CONFIG_ARM64
 #define MC_ARCH_EXTENSION_SEC
 #endif
