@@ -776,6 +776,16 @@ SYSCALL_DEFINE3(inotify_add_watch, int, fd, const char __user *, pathname,
 		}
 	}
 
+	/*
+	 * A stacked filesystem can hand back an empty or negative lower
+	 * path (sdcardfs does after its lower path has been reset).
+	 */
+	if (!canonical_path->dentry || !canonical_path->dentry->d_inode) {
+		ret = -ENOENT;
+		path_put(canonical_path);
+		goto fput_and_out;
+	}
+
 	/* inode held in place by reference to path; group by fget on fd */
 	inode = canonical_path->dentry->d_inode;
 	group = f.file->private_data;
