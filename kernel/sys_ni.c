@@ -198,6 +198,9 @@ cond_syscall(sys_memfd_create);
 /* execveat */
 cond_syscall(sys_execveat);
 
+/* membarrier */
+cond_syscall(sys_membarrier);
+
 /* performance counters: */
 cond_syscall(sys_perf_event_open);
 

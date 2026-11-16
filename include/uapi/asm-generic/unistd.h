@@ -711,9 +711,12 @@ __SYSCALL(__NR_memfd_create, sys_memfd_create)
 /* 280 is reserved for bpf */
 #define __NR_execveat 281
 __SC_COMP(__NR_execveat, sys_execveat, compat_sys_execveat)
+/* 282 is reserved for userfaultfd */
+#define __NR_membarrier 283
+__SYSCALL(__NR_membarrier, sys_membarrier)
 
 #undef __NR_syscalls
-#define __NR_syscalls 282
+#define __NR_syscalls 284
 
 /*
  * All syscalls below here should go away really,
