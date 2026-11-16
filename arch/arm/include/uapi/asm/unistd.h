@@ -417,6 +417,8 @@
 #define __NR_memfd_create		(__NR_SYSCALL_BASE+385)
 /* 386 is reserved for bpf */
 #define __NR_execveat			(__NR_SYSCALL_BASE+387)
+/* 388 is reserved for userfaultfd */
+#define __NR_membarrier			(__NR_SYSCALL_BASE+389)
 
 /*
  * The following SWIs are ARM private.
