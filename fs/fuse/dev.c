@@ -1885,11 +1885,17 @@ static ssize_t fuse_dev_do_write(struct fuse_conn *fc,
 	spin_unlock(&fc->lock);
 
 	err = copy_out_args(cs, &req->out, nbytes);
-	if (req->in.h.opcode == FUSE_CANONICAL_PATH) {
-		char *path = (char *)req->out.args[0].value;
+	if (!err && !oh.error && req->in.h.opcode == FUSE_CANONICAL_PATH) {
+		char *path = req->out.args[0].value;
+		unsigned int len = req->out.args[0].size;
 
-		path[req->out.args[0].size - 1] = 0;
-		req->out.h.error = kern_path(path, 0, req->canonical_path);
+		/* the reply is as long as the daemon made it: it may be empty or unterminated */
+		if (len) {
+			path[len - 1] = 0;
+			req->out.h.error = kern_path(path, 0, req->canonical_path);
+		} else {
+			req->out.h.error = -EINVAL;
+		}
 	}
 	fuse_copy_finish(cs);
 
