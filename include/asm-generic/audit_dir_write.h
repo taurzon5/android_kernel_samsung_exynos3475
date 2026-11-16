@@ -27,6 +27,9 @@ __NR_mkdirat,
 __NR_mknodat,
 __NR_unlinkat,
 __NR_renameat,
+#ifdef __NR_renameat2
+__NR_renameat2,
+#endif
 __NR_linkat,
 __NR_symlinkat,
 #endif

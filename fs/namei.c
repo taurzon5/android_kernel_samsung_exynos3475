@@ -35,6 +35,7 @@
 #include <linux/fs_struct.h>
 #include <linux/posix_acl.h>
 #include <linux/hash.h>
+#include <linux/magic.h>
 #include <asm/uaccess.h>
 
 #include "internal.h"
@@ -4018,8 +4019,26 @@ int vfs_rename(struct inode *old_dir, struct dentry *old_dentry,
 }
 EXPORT_SYMBOL(vfs_rename);
 
-SYSCALL_DEFINE4(renameat, int, olddfd, const char __user *, oldname,
-		int, newdfd, const char __user *, newname)
+/*
+ * RENAME_NOREPLACE is decided here, under lock_rename(), from the target
+ * dentry.  That is only authoritative for filesystems whose dentries are
+ * the whole truth: local, device-backed ones and the in-memory ones.  A
+ * stacked or daemon-backed filesystem (sdcardfs, fuse, ...) can have the
+ * target present below a negative dentry, so refuse the flag there and
+ * let user space fall back, like upstream does for filesystems without
+ * ->rename2().
+ */
+static bool rename_noreplace_supported(struct super_block *sb)
+{
+	/* fuseblk needs a device too, but a daemon has the last word */
+	if (!strcmp(sb->s_type->name, "fuseblk"))
+		return false;
+	return (sb->s_type->fs_flags & FS_REQUIRES_DEV) ||
+	       sb->s_magic == TMPFS_MAGIC || sb->s_magic == RAMFS_MAGIC;
+}
+
+SYSCALL_DEFINE5(renameat2, int, olddfd, const char __user *, oldname,
+		int, newdfd, const char __user *, newname, unsigned int, flags)
 {
 	struct dentry *old_dir, *new_dir;
 	struct dentry *old_dentry, *new_dentry;
@@ -4030,6 +4049,11 @@ SYSCALL_DEFINE4(renameat, int, olddfd, const char __user *, oldname,
 	unsigned int lookup_flags = 0;
 	bool should_retry = false;
 	int error;
+
+	/* RENAME_EXCHANGE is not implemented in this kernel */
+	if (flags & ~RENAME_NOREPLACE)
+		return -EINVAL;
+
 retry:
 	from = user_path_parent(olddfd, oldname, &oldnd, lookup_flags);
 	if (IS_ERR(from)) {
@@ -4054,6 +4078,11 @@ retry:
 
 	new_dir = newnd.path.dentry;
 	if (newnd.last_type != LAST_NORM)
+		goto exit2;
+
+	error = -EINVAL;
+	if ((flags & RENAME_NOREPLACE) &&
+	    !rename_noreplace_supported(old_dir->d_sb))
 		goto exit2;
 
 	error = mnt_want_write(oldnd.path.mnt);
@@ -4090,6 +4119,9 @@ retry:
 	error = PTR_ERR(new_dentry);
 	if (IS_ERR(new_dentry))
 		goto exit4;
+	error = -EEXIST;
+	if ((flags & RENAME_NOREPLACE) && new_dentry->d_inode)
+		goto exit5;
 	/* target should not be an ancestor of source */
 	error = -ENOTEMPTY;
 	if (new_dentry == trap)
@@ -4123,6 +4155,12 @@ exit1:
 	}
 exit:
 	return error;
+}
+
+SYSCALL_DEFINE4(renameat, int, olddfd, const char __user *, oldname,
+		int, newdfd, const char __user *, newname)
+{
+	return sys_renameat2(olddfd, oldname, newdfd, newname, 0);
 }
 
 SYSCALL_DEFINE2(rename, const char __user *, oldname, const char __user *, newname)
