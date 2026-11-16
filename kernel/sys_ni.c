@@ -195,6 +195,9 @@ cond_syscall(sys_eventfd);
 cond_syscall(sys_eventfd2);
 cond_syscall(sys_memfd_create);
 
+/* execveat */
+cond_syscall(sys_execveat);
+
 /* performance counters: */
 cond_syscall(sys_perf_event_open);
 
