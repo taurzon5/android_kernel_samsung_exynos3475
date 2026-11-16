@@ -118,7 +118,7 @@ static int exynos_swd_startup_test(void)
 static int exynos_swd_read(struct hwrng *rng, void *data, size_t max, bool wait)
 {
 	uint32_t *read_buf = data;
-	uint32_t read_size = max;
+	uint32_t read_size = max & ~7U;
 	uint32_t r_data[2];
 	unsigned long flag;
 	uint32_t retry_cnt;
@@ -133,6 +133,10 @@ static int exynos_swd_read(struct hwrng *rng, void *data, size_t max, bool wait)
 	if (hwrng_disabled)
 		return -EPERM;
 #endif
+
+	/* the secure world hands out 8 bytes per call */
+	if (!read_size)
+		return 0;
 
 	reg0 = 0;
 	reg1 = 0;
@@ -211,7 +215,7 @@ static int exynos_swd_read(struct hwrng *rng, void *data, size_t max, bool wait)
 		retry_cnt = 0;
 	}
 
-	ret = max;
+	ret = max & ~7U;
 
 out:
 	spin_lock_irqsave(&hwrandom_lock, flag);
