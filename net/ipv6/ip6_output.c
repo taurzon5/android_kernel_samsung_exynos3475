@@ -544,23 +544,12 @@ static void ip6_copy_metadata(struct sk_buff *to, struct sk_buff *from)
 
 static void ipv6_select_ident(struct frag_hdr *fhdr, struct rt6_info *rt)
 {
-	static siphash_key_t ip6_id_key __read_mostly;
-	const struct {
-		struct in6_addr dst;
-		struct in6_addr src;
-	} __aligned(SIPHASH_ALIGNMENT) combined = {
-		.dst = rt->rt6i_dst.addr,
-		.src = rt->rt6i_src.addr,
-	};
-	u32 hash, id;
+	u32 id;
 
-	/* Note the following code is not safe, but this is okay. */
-	if (unlikely(siphash_key_is_zero(&ip6_id_key)))
-		get_random_bytes(&ip6_id_key, sizeof(ip6_id_key));
+	do {
+		id = prandom_u32();
+	} while (!id);
 
-	hash = siphash(&combined, sizeof(combined), &ip6_id_key);
-
-	id = ip_idents_reserve(hash, 1);
 	fhdr->identification = htonl(id);
 }
 
