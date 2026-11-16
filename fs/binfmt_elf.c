@@ -31,6 +31,7 @@
 #include <linux/security.h>
 #include <linux/random.h>
 #include <linux/elf.h>
+#include <linux/elf-randomize.h>
 #include <linux/utsname.h>
 #include <linux/coredump.h>
 #include <linux/sched.h>
@@ -817,7 +818,10 @@ static int load_elf_binary(struct linux_binprm *bprm)
 			else
 				load_bias = ELF_PAGESTART(ELF_ET_DYN_BASE - vaddr);
 #else
-			load_bias = ELF_PAGESTART(ELF_ET_DYN_BASE - vaddr);
+			load_bias = ELF_ET_DYN_BASE - vaddr;
+			if (current->flags & PF_RANDOMIZE)
+				load_bias += arch_mmap_rnd();
+			load_bias = ELF_PAGESTART(load_bias);
 #endif
 			total_size = total_mapping_size(elf_phdata,
 							loc->elf_ex.e_phnum);
