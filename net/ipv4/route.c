@@ -70,6 +70,7 @@
 #include <linux/types.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
+#include <linux/bootmem.h>
 #include <linux/string.h>
 #include <linux/socket.h>
 #include <linux/sockios.h>
@@ -466,12 +467,15 @@ static struct neighbour *ipv4_neigh_lookup(const struct dst_entry *dst,
 	return neigh_create(&arp_tbl, pkey, dev);
 }
 
-#define IP_IDENTS_SZ 2048u
 struct ip_ident_bucket {
 	atomic_t	id;
 	u32		stamp32;
 };
 
+/* Hash table of size 2048..262144 buckets depending on RAM size.
+ * Each bucket uses 8 bytes.
+ */
+static u32 ip_idents_mask __read_mostly;
 static struct ip_ident_bucket *ip_idents __read_mostly;
 
 /* In order to protect privacy, we add a perturbation to identifiers
@@ -480,7 +484,7 @@ static struct ip_ident_bucket *ip_idents __read_mostly;
  */
 u32 ip_idents_reserve(u32 hash, int segs)
 {
-	struct ip_ident_bucket *bucket = ip_idents + hash % IP_IDENTS_SZ;
+	struct ip_ident_bucket *bucket = ip_idents + (hash & ip_idents_mask);
 	u32 old = ACCESS_ONCE(bucket->stamp32);
 	u32 now = (u32)jiffies;
 	u32 delta = 0;
@@ -2715,11 +2719,20 @@ int __init ip_rt_init(void)
 {
 	int rc = 0;
 
-	ip_idents = kmalloc(IP_IDENTS_SZ * sizeof(*ip_idents), GFP_KERNEL);
+	/* One bucket per 64 KB of RAM, 2048 buckets at least */
+	ip_idents = alloc_large_system_hash("IP idents",
+					    sizeof(*ip_idents),
+					    0,
+					    16, /* one bucket per 64 KB */
+					    0,
+					    NULL,
+					    &ip_idents_mask,
+					    2048,
+					    256 * 1024);
 	if (!ip_idents)
 		panic("IP: failed to allocate ip_idents\n");
 
-	prandom_bytes(ip_idents, IP_IDENTS_SZ * sizeof(*ip_idents));
+	prandom_bytes(ip_idents, (ip_idents_mask + 1) * sizeof(*ip_idents));
 
 #ifdef CONFIG_IP_ROUTE_CLASSID
 	ip_rt_acct = __alloc_percpu(256 * sizeof(struct ip_rt_acct), __alignof__(struct ip_rt_acct));
