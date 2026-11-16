@@ -19,6 +19,7 @@
 #include <linux/spinlock.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/ratelimit.h>
 #include <mach/smc.h>
 
 #define HWRNG_RET_OK			0
@@ -98,7 +99,8 @@ static int exynos_swd_startup_test(void)
 		}
 
 		if (ret != HWRNG_RET_OK) {
-			exyrng_debug("[ExyRNG] failed to get random\n");
+			pr_info_ratelimited("[ExyRNG] start-up test: smc returned %d with %u bytes left\n",
+					    ret, start_up_size);
 			return -EFAULT;
 		}
 
@@ -141,6 +143,7 @@ static int exynos_swd_read(struct hwrng *rng, void *data, size_t max, bool wait)
 	ret = exynos_smc(SMC_CMD_RANDOM, HWRNG_INIT, 0, 0);
 	if (ret != HWRNG_RET_OK) {
 		spin_unlock_irqrestore(&hwrandom_lock, flag);
+		pr_info_ratelimited("[ExyRNG] init: smc returned %d\n", ret);
 		msleep(1);
 		return -EFAULT;
 	}
@@ -185,6 +188,8 @@ static int exynos_swd_read(struct hwrng *rng, void *data, size_t max, bool wait)
 		}
 
 		if (ret != HWRNG_RET_OK) {
+			pr_info_ratelimited("[ExyRNG] read: smc returned %d\n",
+					    ret);
 			ret = -EFAULT;
 			goto out;
 		}
