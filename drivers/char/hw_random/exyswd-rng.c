@@ -141,6 +141,16 @@ static int exynos_swd_read(struct hwrng *rng, void *data, size_t max, bool wait)
 
 	spin_lock_irqsave(&hwrandom_lock, flag);
 	ret = exynos_smc(SMC_CMD_RANDOM, HWRNG_INIT, 0, 0);
+	if (ret == (int32_t)SMC_CMD_RANDOM) {
+		/*
+		 * The call came back with the command id untouched: nothing
+		 * in the secure world serves it yet.  On gteslte that is the
+		 * case until userspace has started the secure OS.
+		 */
+		spin_unlock_irqrestore(&hwrandom_lock, flag);
+		pr_info_once("[ExyRNG] secure world RNG not available yet\n");
+		return -EAGAIN;
+	}
 	if (ret != HWRNG_RET_OK) {
 		spin_unlock_irqrestore(&hwrandom_lock, flag);
 		pr_info_ratelimited("[ExyRNG] init: smc returned %d\n", ret);
