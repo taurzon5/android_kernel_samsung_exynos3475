@@ -824,6 +824,120 @@ const struct file_operations proc_pid_smaps_simple_operations = {
 	.release	= single_release,
 };
 
+/*
+ * /proc/<pid>/smaps_rollup: a single smaps-style entry whose fields are the
+ * sums over all of the process's VMAs.  Android 11 libmeminfo uses it for
+ * PSS collection (dumpsys meminfo, ActivityManager, lmkd) when it exists and
+ * otherwise parses the whole of /proc/<pid>/smaps.
+ *
+ * Follows the 4.19 implementation (493b0e9d945f "mm: add
+ * /proc/pid/smaps_rollup" as reworked by 258f669e7e88 into a single-value
+ * seq_file), including the later fixes: every walk sets mss.vma
+ * (30391e41deef), Locked is the PSS of VM_LOCKED VMAs (dd5f4d067a2c) and an
+ * mm without VMAs is handled (dbe863bce767).  3.10 has no proc_mem_open()
+ * or mmget_not_zero(), so the mm is looked up at read time with the same
+ * PTRACE_MODE_READ_FSCREDS check smaps uses.  Fields the 3.10 smaps walk
+ * does not collect (LazyFree, ShmemPmdMapped, *_Hugetlb) are left out;
+ * readers parse the fields by name.
+ */
+static int show_smaps_rollup(struct seq_file *m, void *v)
+{
+	struct pid *pid = m->private;
+	struct task_struct *task;
+	struct mm_struct *mm;
+	struct vm_area_struct *vma;
+	struct mem_size_stats mss;
+	unsigned long start = 0, last_vma_end = 0;
+	u64 pss_locked = 0;
+	size_t len;
+	int ret = 0;
+	struct mm_walk smaps_walk = {
+		.pmd_entry = smaps_pte_range,
+		.private = &mss,
+	};
+
+	task = get_pid_task(pid, PIDTYPE_PID);
+	if (!task)
+		return -ESRCH;
+
+	mm = mm_access(task, PTRACE_MODE_READ_FSCREDS);
+	if (!mm) {
+		ret = -ESRCH;
+		goto out_put_task;
+	}
+	if (IS_ERR(mm)) {
+		ret = PTR_ERR(mm);
+		goto out_put_task;
+	}
+
+	memset(&mss, 0, sizeof(mss));
+	smaps_walk.mm = mm;
+
+	down_read(&mm->mmap_sem);
+	if (mm->mmap)
+		start = mm->mmap->vm_start;
+	for (vma = mm->mmap; vma; vma = vma->vm_next) {
+		u64 pss_before = mss.pss;
+
+		last_vma_end = vma->vm_end;
+		if (is_vm_hugetlb_page(vma))
+			continue;
+		mss.vma = vma;
+		walk_page_range(vma->vm_start, vma->vm_end, &smaps_walk);
+		if (vma->vm_flags & VM_LOCKED)
+			pss_locked += mss.pss - pss_before;
+	}
+	up_read(&mm->mmap_sem);
+	mmput(mm);
+
+	len = m->count;
+	seq_printf(m, "%08lx-%08lx ---p 00000000 00:00 0", start, last_vma_end);
+	pad_len_spaces(m, m->count - len);
+	seq_puts(m, "[rollup]\n");
+
+	seq_printf(m,
+		   "Rss:            %8lu kB\n"
+		   "Pss:            %8lu kB\n"
+		   "Shared_Clean:   %8lu kB\n"
+		   "Shared_Dirty:   %8lu kB\n"
+		   "Private_Clean:  %8lu kB\n"
+		   "Private_Dirty:  %8lu kB\n"
+		   "Referenced:     %8lu kB\n"
+		   "Anonymous:      %8lu kB\n"
+		   "AnonHugePages:  %8lu kB\n"
+		   "Swap:           %8lu kB\n"
+		   "SwapPss:        %8lu kB\n"
+		   "Locked:         %8lu kB\n",
+		   mss.resident >> 10,
+		   (unsigned long)(mss.pss >> (10 + PSS_SHIFT)),
+		   mss.shared_clean  >> 10,
+		   mss.shared_dirty  >> 10,
+		   mss.private_clean >> 10,
+		   mss.private_dirty >> 10,
+		   mss.referenced >> 10,
+		   mss.anonymous >> 10,
+		   mss.anonymous_thp >> 10,
+		   mss.swap >> 10,
+		   (unsigned long)(mss.swap_pss >> (10 + PSS_SHIFT)),
+		   (unsigned long)(pss_locked >> (10 + PSS_SHIFT)));
+
+out_put_task:
+	put_task_struct(task);
+	return ret;
+}
+
+static int smaps_rollup_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, show_smaps_rollup, proc_pid(inode));
+}
+
+const struct file_operations proc_pid_smaps_rollup_operations = {
+	.open		= smaps_rollup_open,
+	.read		= seq_read,
+	.llseek		= seq_lseek,
+	.release	= single_release,
+};
+
 const struct file_operations proc_tid_smaps_operations = {
 	.open		= tid_smaps_open,
 	.read		= seq_read,
