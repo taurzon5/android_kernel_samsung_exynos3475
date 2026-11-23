@@ -443,9 +443,15 @@ struct request_list *__blk_queue_next_rl(struct request_list *rl,
 		ent = &blkg->q_node;
 	}
 
-	/* walk to the next list_head, skip root blkcg */
+	/*
+	 * Walk to the next list_head, skip root blkcg.  Match the root blkg
+	 * by its blkcg, not by @q->root_blkg: that is only set while a policy
+	 * is active, but blk_get_rl() also creates the root blkg (without an
+	 * initialized ->rl) when a non-root blkcg does I/O under noop/deadline.
+	 */
 	ent = ent->next;
-	if (ent == &q->root_blkg->q_node)
+	if (ent != &q->blkg_list &&
+	    container_of(ent, struct blkcg_gq, q_node)->blkcg == &blkcg_root)
 		ent = ent->next;
 	if (ent == &q->blkg_list)
 		return NULL;
