@@ -1646,8 +1646,17 @@ config ARCH_NR_GPIO
 
 source kernel/Kconfig.preempt
 
+config HZ_300_EXYNOS
+	bool "300 Hz timer tick on Exynos (default 200 Hz)"
+	depends on ARCH_EXYNOS
+	help
+	  Use a 300 Hz scheduler tick instead of the fixed 200 Hz on Exynos.
+	  Finer tick-based preemption and timer granularity (3.3 ms instead
+	  of 5 ms), at a small cost in timer interrupts.
+
 config HZ
 	int
+	default 300 if HZ_300_EXYNOS
 	default 200 if ARCH_EBSA110 || ARCH_S3C24XX || ARCH_S5P64X0 || \
 		ARCH_S5PV210 || ARCH_EXYNOS
 	default AT91_TIMER_HZ if ARCH_AT91
