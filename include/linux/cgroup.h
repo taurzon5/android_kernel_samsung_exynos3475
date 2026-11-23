@@ -551,6 +551,7 @@ int cgroup_task_count(const struct cgroup *cgrp);
  */
 struct cgroup_taskset;
 struct task_struct *cgroup_taskset_first(struct cgroup_taskset *tset);
+int subsys_cgroup_allow_attach(struct cgroup *cgrp, struct cgroup_taskset *tset);
 struct task_struct *cgroup_taskset_next(struct cgroup_taskset *tset);
 struct cgroup *cgroup_taskset_cur_cgroup(struct cgroup_taskset *tset);
 int cgroup_taskset_size(struct cgroup_taskset *tset);

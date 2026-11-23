@@ -2106,6 +2106,37 @@ out_free_group_list:
 	return retval;
 }
 
+/**
+ * subsys_cgroup_allow_attach - extended attach permission check
+ * @cgrp: the cgroup tasks are being moved into
+ * @tset: the tasks being moved
+ *
+ * Called when the default uid check in attach_task_by_pid() fails. A
+ * caller with CAP_SYS_NICE (Android's system_server, which moves app
+ * threads between cpusets, cpu and blkio groups) may move any task;
+ * otherwise each task must belong to the caller's euid.
+ */
+int subsys_cgroup_allow_attach(struct cgroup *cgrp, struct cgroup_taskset *tset)
+{
+	const struct cred *cred = current_cred(), *tcred;
+	struct task_struct *task;
+
+	if (capable(CAP_SYS_NICE))
+		return 0;
+
+	/* no skip cgroup: every task in @tset is checked */
+	cgroup_taskset_for_each(task, NULL, tset) {
+		tcred = __task_cred(task);
+
+		if (current != task && !uid_eq(cred->euid, tcred->uid) &&
+		    !uid_eq(cred->euid, tcred->suid))
+			return -EACCES;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(subsys_cgroup_allow_attach);
+
 static int cgroup_allow_attach(struct cgroup *cgrp, struct cgroup_taskset *tset)
 {
 	struct cgroup_subsys *ss;
