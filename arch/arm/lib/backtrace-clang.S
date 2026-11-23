@@ -10,6 +10,7 @@
  */
 #include <linux/linkage.h>
 #include <asm/assembler.h>
+#include <asm/thread_info.h>
 		.text
 
 /* fp is 0 or stack frame */
@@ -159,10 +160,25 @@ finished_setup:
 1005:		ldr	r1, [sv_pc, #0]		@ if stmfd sp!, {..., fp, lr}
 		ldr	r3, .Lopcode		@ instruction exists,
 		teq	r3, r1, lsr #11
-		ldr	r0, [frame]		@ locals are stored in
+		bne	1007f
+
+/*
+ * The saved registers are read downwards from just below the next frame
+ * record (sv_fp, the saved fp of this frame), so only dump them when that
+ * frame is valid: above this frame and on the same stack. At the outermost
+ * frame the saved fp can be anything (a user space value, or whatever the
+ * assembly entry code left in r11), and reading below it faults. The loads
+ * in .Ldumpstm have fixups as well.
+ */
+		cmp	sv_fp, frame		@ next frame must be above
+		bls	1007f			@ this one
+		sub	r0, sv_fp, frame
+		cmp	r0, #THREAD_SIZE	@ and on the same stack
+		bhs	1007f
+		sub	r0, sv_fp, #4		@ locals are stored in
 						@ the preceding frame
-		subeq	r0, r0, #4
-		bleq	.Ldumpstm		@ dump saved registers
+		bl	.Ldumpstm		@ dump saved registers
+1007:
 
 /*
  * If we are out of frames or if the next frame is invalid.
@@ -210,16 +226,20 @@ ENDPROC(c_backtrace)
 		moveq	r7, #1
 		moveq	r1, #'\n'
 		movne	r1, #' '
-		ldr	r3, [stack], #-4
+3:		ldr	r3, [stack], #-4
 		mov	r2, reg
 		adr	r0, .Lfp
 		bl	printk
 2:		subs	reg, reg, #1
 		bpl	1b
-		teq	r7, #0
+4:		teq	r7, #0
 		adrne	r0, .Lcr
 		blne	printk
 		ldmfd	sp!, {instr, reg, stack, r7, pc}
+		.pushsection __ex_table,"a"
+		.align	3
+		.long	3b, 4b			@ unreadable: stop the dump
+		.popsection
 
 .Lfp:		.asciz	"%cr%d:%08x"
 .Lcr:		.asciz	"\n"
