@@ -945,6 +945,61 @@ const struct file_operations proc_clear_refs_operations = {
 	.llseek		= noop_llseek,
 };
 
+#ifdef CONFIG_PROCESS_RECLAIM
+/*
+ * /proc/<pid>/reclaim: "file", "anon" or "all" (mm/process_reclaim.c). The
+ * file is writable by all; as for process_madvise(2) the writer needs ptrace
+ * read access to the process and CAP_SYS_NICE (Android's system_server has
+ * both, and SELinux decides which domains may write the file at all).
+ */
+static ssize_t reclaim_write(struct file *file, const char __user *buf,
+			     size_t count, loff_t *ppos)
+{
+	struct task_struct *task;
+	struct mm_struct *mm;
+	char buffer[16];
+	char *word;
+	int type;
+
+	memset(buffer, 0, sizeof(buffer));
+	if (count > sizeof(buffer) - 1)
+		count = sizeof(buffer) - 1;
+	if (copy_from_user(buffer, buf, count))
+		return -EFAULT;
+	word = strstrip(buffer);
+	if (!strcmp(word, "file"))
+		type = PROCESS_RECLAIM_FILE;
+	else if (!strcmp(word, "anon"))
+		type = PROCESS_RECLAIM_ANON;
+	else if (!strcmp(word, "all"))
+		type = PROCESS_RECLAIM_ALL;
+	else
+		return -EINVAL;
+
+	if (!capable(CAP_SYS_NICE))
+		return -EPERM;
+
+	task = get_proc_task(file_inode(file));
+	if (!task)
+		return -ESRCH;
+	mm = mm_access(task, PTRACE_MODE_READ_FSCREDS);
+	put_task_struct(task);
+	if (IS_ERR(mm))
+		return PTR_ERR(mm);
+	if (!mm)
+		return count;		/* kernel thread or exited: nothing to do */
+
+	process_reclaim(mm, type);
+	mmput(mm);
+	return count;
+}
+
+const struct file_operations proc_reclaim_operations = {
+	.write		= reclaim_write,
+	.llseek		= noop_llseek,
+};
+#endif /* CONFIG_PROCESS_RECLAIM */
+
 typedef struct {
 	u64 pme;
 } pagemap_entry_t;

@@ -519,6 +519,17 @@ config ZBUD
 	  deterministic reclaim properties that make it preferable to a higher
 	  density approach when reclaim will be used.
 
+config PROCESS_RECLAIM
+	bool "Per-process reclaim (/proc/<pid>/reclaim)"
+	depends on MMU && PROC_PAGE_MONITOR
+	help
+	  Adds /proc/<pid>/reclaim. Writing "file" drops the page cache
+	  pages of that process, "anon" swaps out its swap-backed pages
+	  (needs swap) and "all" does both. Pages that other processes also
+	  map are left alone. Android's CachedAppOptimizer uses it to compact
+	  cached apps. As for process_madvise(2), the writer needs
+	  CAP_SYS_NICE and ptrace read access to the process.
+
 config ZSWAP
 	bool "Compressed cache for swap pages (EXPERIMENTAL)"
 	depends on FRONTSWAP && CRYPTO=y

@@ -97,6 +97,13 @@ struct scan_control {
 	 * are scanned.
 	 */
 	nodemask_t	*nodemask;
+
+	/*
+	 * Per-process reclaim (/proc/<pid>/reclaim): the pages were picked
+	 * by the caller, so dirty swap-backed pages may be written out even
+	 * though force_reclaim skips the reference check.
+	 */
+	int process_reclaim;
 };
 
 #define lru_to_page(_head) (list_entry((_head)->prev, struct page, lru))
@@ -745,7 +752,8 @@ static unsigned long shrink_page_list(struct list_head *page_list,
 		struct address_space *mapping;
 		struct page *page;
 		int may_enter_fs;
-		enum page_references references = PAGEREF_RECLAIM_CLEAN;
+		enum page_references references = sc->process_reclaim ?
+					PAGEREF_RECLAIM : PAGEREF_RECLAIM_CLEAN;
 
 		cond_resched();
 
@@ -997,7 +1005,8 @@ keep:
 	 * back off and wait for congestion to clear because further reclaim
 	 * will encounter the same problem
 	 */
-	if (nr_dirty && nr_dirty == nr_congested && global_reclaim(sc))
+	if (nr_dirty && nr_dirty == nr_congested && global_reclaim(sc) &&
+	    !sc->process_reclaim)
 		zone_set_flag(zone, ZONE_CONGESTED);
 
 	free_hot_cold_page_list(&free_pages, 1);
@@ -1037,6 +1046,61 @@ unsigned long reclaim_clean_pages_from_list(struct zone *zone,
 	__mod_zone_page_state(zone, NR_ISOLATED_FILE, -ret);
 	return ret;
 }
+
+#ifdef CONFIG_PROCESS_RECLAIM
+/*
+ * Reclaim pages that per-process reclaim (mm/process_reclaim.c) isolated and
+ * counted in NR_ISOLATED_*. They may come from several zones and be file or
+ * swap-backed, but shrink_page_list() works on one zone and the isolated
+ * counts of the pages it frees must be given back, so the list is handled one
+ * (zone, file/anon) group at a time. Pages not reclaimed go back to the LRU.
+ */
+unsigned long reclaim_pages_from_list(struct list_head *page_list)
+{
+	struct scan_control sc = {
+		.gfp_mask = GFP_KERNEL,
+		.priority = DEF_PRIORITY,
+		.may_writepage = 1,
+		.may_unmap = 1,
+		.may_swap = 1,
+		.process_reclaim = 1,
+	};
+	unsigned long nr_reclaimed = 0;
+
+	while (!list_empty(page_list)) {
+		struct page *page, *next;
+		struct zone *zone;
+		LIST_HEAD(batch);
+		unsigned long nr, dummy1 = 0, dummy2 = 0;
+		int file;
+
+		page = lru_to_page(page_list);
+		zone = page_zone(page);
+		file = page_is_file_cache(page);
+		list_for_each_entry_safe(page, next, page_list, lru) {
+			if (page_zone(page) != zone ||
+			    page_is_file_cache(page) != file)
+				continue;
+			ClearPageActive(page);
+			list_move(&page->lru, &batch);
+		}
+
+		nr = shrink_page_list(&batch, zone, &sc,
+				      TTU_UNMAP|TTU_IGNORE_ACCESS,
+				      &dummy1, &dummy2, true);
+		mod_zone_page_state(zone, NR_ISOLATED_ANON + file, -nr);
+		nr_reclaimed += nr;
+
+		while (!list_empty(&batch)) {
+			page = lru_to_page(&batch);
+			list_del(&page->lru);
+			mod_zone_page_state(zone, NR_ISOLATED_ANON + file, -1);
+			putback_lru_page(page);
+		}
+	}
+	return nr_reclaimed;
+}
+#endif /* CONFIG_PROCESS_RECLAIM */
 
 /*
  * Attempt to remove the specified page from its LRU.  Only take this page
