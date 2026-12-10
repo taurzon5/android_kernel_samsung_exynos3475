@@ -24,8 +24,11 @@
 #include <linux/workqueue.h>
 #include <linux/idr.h>
 
-/** Max number of pages that can be used in a single read request */
-#define FUSE_MAX_PAGES_PER_REQ 32
+/** Default max number of pages that can be used in a single read request */
+#define FUSE_DEFAULT_MAX_PAGES_PER_REQ 32
+
+/** Maximum of max_pages received in init_out (FUSE_MAX_PAGES) */
+#define FUSE_MAX_MAX_PAGES 256
 
 /** Bias for fi->writectr, meaning new writepages must not be sent */
 #define FUSE_NOWRITE INT_MIN
@@ -410,6 +413,9 @@ struct fuse_conn {
 
 	/** Maximum write size */
 	unsigned max_write;
+
+	/** Maximum number of pages that can be used in a single request */
+	unsigned int max_pages;
 
 	/** Readers of the connection are waiting on this */
 	wait_queue_head_t waitq;
