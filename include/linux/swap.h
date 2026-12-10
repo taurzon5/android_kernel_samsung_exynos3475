@@ -515,5 +515,14 @@ mem_cgroup_uncharge_swapcache(struct page *page, swp_entry_t ent)
 }
 
 #endif /* CONFIG_SWAP */
+
+#ifdef CONFIG_PROCESS_RECLAIM
+/* /proc/<pid>/reclaim, mm/process_reclaim.c */
+#define PROCESS_RECLAIM_FILE	1	/* page cache pages */
+#define PROCESS_RECLAIM_ANON	2	/* swap-backed pages, needs swap */
+#define PROCESS_RECLAIM_ALL	(PROCESS_RECLAIM_FILE | PROCESS_RECLAIM_ANON)
+extern unsigned long process_reclaim(struct mm_struct *mm, int type);
+#endif
+
 #endif /* __KERNEL__*/
 #endif /* _LINUX_SWAP_H */
