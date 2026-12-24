@@ -110,9 +110,16 @@ enum {
 	INET_DIAG_TCLASS,
 	INET_DIAG_SKMEMINFO,
 	INET_DIAG_SHUTDOWN,
+	INET_DIAG_DCTCPINFO,	/* upstream numbering; not emitted here */
+	INET_DIAG_PROTOCOL,	/* response attribute only */
+	INET_DIAG_SKV6ONLY,	/* upstream numbering; not emitted here */
+	INET_DIAG_LOCALS,	/* upstream numbering; not emitted here */
+	INET_DIAG_PEERS,	/* upstream numbering; not emitted here */
+	INET_DIAG_PAD,
+	INET_DIAG_MARK,		/* only if requestor has CAP_NET_ADMIN (4.10) */
 };
 
-#define INET_DIAG_MAX INET_DIAG_SHUTDOWN
+#define INET_DIAG_MAX INET_DIAG_MARK
 
 
 /* INET_DIAG_MEM */
