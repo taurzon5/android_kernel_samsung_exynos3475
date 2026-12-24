@@ -62,4 +62,16 @@ static inline int __must_check PTR_RET(const void *ptr)
 
 #endif
 
+#ifndef __ASSEMBLY__
+/* 3.12 name of PTR_RET() */
+static inline int __must_check PTR_ERR_OR_ZERO(__force const void *ptr)
+{
+	if (IS_ERR(ptr))
+		return PTR_ERR(ptr);
+	else
+		return 0;
+}
+#define PTR_ERR_OR_ZERO PTR_ERR_OR_ZERO	/* for #ifndef users (f2fs) */
+#endif
+
 #endif /* _LINUX_ERR_H */

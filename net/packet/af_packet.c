@@ -1599,7 +1599,7 @@ out_free:
 	return err;
 }
 
-static unsigned int run_filter(const struct sk_buff *skb,
+static unsigned int run_filter(struct sk_buff *skb,
 				      const struct sock *sk,
 				      unsigned int res)
 {
@@ -1608,7 +1608,7 @@ static unsigned int run_filter(const struct sk_buff *skb,
 	rcu_read_lock();
 	filter = rcu_dereference(sk->sk_filter);
 	if (filter != NULL)
-		res = SK_RUN_FILTER(filter, skb);
+		res = bpf_prog_run_clear_cb(filter->prog, skb);
 	rcu_read_unlock();
 
 	return res;

@@ -164,4 +164,14 @@ static inline void atomic_or(int i, atomic_t *v)
 #ifdef CONFIG_GENERIC_ATOMIC64
 #include <asm-generic/atomic64.h>
 #endif
+/*
+ * Relaxed/acquire/release cmpxchg and inc/dec variants (4.3 API). ARM's
+ * atomic_cmpxchg() is fully ordered, so these map onto it (stronger than needed).
+ */
+#ifndef atomic_cmpxchg_relaxed
+#define atomic_cmpxchg_relaxed		atomic_cmpxchg
+#define atomic_cmpxchg_acquire		atomic_cmpxchg
+#define atomic_cmpxchg_release		atomic_cmpxchg
+#endif
+
 #endif /* _LINUX_ATOMIC_H */

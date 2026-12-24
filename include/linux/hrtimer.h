@@ -327,6 +327,19 @@ extern void hrtimers_resume(void);
 extern ktime_t ktime_get(void);
 extern ktime_t ktime_get_real(void);
 extern ktime_t ktime_get_boottime(void);
+
+/* nanosecond accessors (3.17/4.1 API; the 3.10 clocksource readers are not NMI-safe,
+ * which is fine for the socket/tc/cgroup eBPF program types backported here) */
+static inline u64 ktime_get_ns(void)
+{
+	return ktime_to_ns(ktime_get());
+}
+static inline u64 ktime_get_boot_ns(void)
+{
+	return ktime_to_ns(ktime_get_boottime());
+}
+#define ktime_get_mono_fast_ns()	ktime_get_ns()
+#define ktime_get_boot_fast_ns()	ktime_get_boot_ns()
 extern ktime_t ktime_get_monotonic_offset(void);
 extern ktime_t ktime_get_clocktai(void);
 extern ktime_t ktime_get_update_offsets(ktime_t *offs_real, ktime_t *offs_boot,

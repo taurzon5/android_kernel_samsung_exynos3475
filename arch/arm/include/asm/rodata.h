@@ -14,7 +14,7 @@
 
 #ifndef __ASSEMBLY__
 
-#if defined(CONFIG_DEBUG_RODATA) || defined(CONFIG_USE_DIRECT_IS_CONTROL) || defined(CONFIG_USE_HOST_FD_LIBRARY)
+#if defined(CONFIG_DEBUG_RODATA) || defined(CONFIG_USE_DIRECT_IS_CONTROL) || defined(CONFIG_USE_HOST_FD_LIBRARY) || defined(CONFIG_BPF_JIT)
 int set_memory_rw(unsigned long virt, int numpages);
 int set_memory_ro(unsigned long virt, int numpages);
 int set_memory_xn(unsigned long virt, int numpages);

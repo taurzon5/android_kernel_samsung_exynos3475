@@ -844,6 +844,15 @@ config CGROUP_V2_COMPAT
 	  CGROUP_BPF, eBPF programs attached to the hierarchy root.
 	  Controllers and cgroup.subtree_control are not available.
 
+config CGROUP_BPF
+	bool "Support for eBPF programs attached to cgroups"
+	depends on BPF_SYSCALL && CGROUP_V2_COMPAT && INET
+	help
+	  Allow attaching eBPF programs to the cgroup2 root using the bpf(2)
+	  syscall command BPF_PROG_ATTACH (inet ingress/egress and socket
+	  creation hooks). Only the root can carry programs; they run for
+	  every inet socket.
+
 config CGROUP_DEBUG
 	bool "Example debug cgroup subsystem"
 	default n
@@ -1482,6 +1491,39 @@ config MEMBARRIER
 	  compiler barrier.
 
 	  If unsure, say Y.
+
+# interpreter that classic socket filters depend on
+config BPF
+	bool
+
+# syscall, maps, verifier
+config BPF_SYSCALL
+	bool "Enable bpf() system call"
+	select ANON_INODES
+	select BPF
+	default n
+	help
+	  Enable the bpf() system call that allows to manipulate eBPF
+	  programs and maps via file descriptors.
+
+config BPF_JIT_DEFAULT_ON
+	bool "Enable the BPF JIT compiler by default"
+	depends on BPF_JIT
+	help
+	  Set net.core.bpf_jit_enable to 1 at boot so eBPF programs and
+	  classic filters converted to eBPF (seccomp, socket filters) run as
+	  native code. Programs loaded by tasks without CAP_SYS_ADMIN are
+	  JITed with constant blinding (net.core.bpf_jit_harden = 1).
+
+config BPF_UNPRIV_DEFAULT_OFF
+	bool "Disable unprivileged BPF by default"
+	depends on BPF_SYSCALL
+	help
+	  Disables unprivileged BPF by default by setting the corresponding
+	  /proc/sys/kernel/unprivileged_bpf_disabled knob to 2. An admin can
+	  still reenable it by setting it to 0 later on, or permanently
+	  disable it by setting it to 1 (from which no other transition to
+	  0 is possible anymore).
 
 config EMBEDDED
 	bool "Embedded system"

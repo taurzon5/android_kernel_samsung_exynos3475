@@ -77,4 +77,11 @@
 #define SO_SELECT_ERR_QUEUE	45
 
 #define SO_SET_DOMAIN_NAME 51
+
+/* eBPF socket options (upstream numbers; 51/52 REUSEPORT_*BPF are taken by
+ * SO_SET_DOMAIN_NAME above and not backported) */
+#define SO_ATTACH_BPF		50
+#define SO_DETACH_BPF		SO_DETACH_FILTER
+
+#define SO_COOKIE		57
 #endif /* __ASM_GENERIC_SOCKET_H */

@@ -415,7 +415,7 @@
 
 #define __NR_getrandom			(__NR_SYSCALL_BASE+384)
 #define __NR_memfd_create		(__NR_SYSCALL_BASE+385)
-/* 386 is reserved for bpf */
+#define __NR_bpf			(__NR_SYSCALL_BASE+386)
 #define __NR_execveat			(__NR_SYSCALL_BASE+387)
 /* 388 is reserved for userfaultfd */
 #define __NR_membarrier			(__NR_SYSCALL_BASE+389)

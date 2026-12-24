@@ -144,10 +144,7 @@ static inline bool wq_has_sleeper(wait_queue_head_t *wq)
 	return waitqueue_active(wq);
 }
 
-static inline struct inode *d_inode(const struct dentry *dentry)
-{
-	return dentry->d_inode;
-}
+/* d_inode() now comes from <linux/dcache.h> (4.0 accessors backported) */
 
 static inline struct dentry *file_dentry(const struct file *file)
 {
