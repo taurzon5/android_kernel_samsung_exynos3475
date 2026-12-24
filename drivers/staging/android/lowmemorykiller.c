@@ -42,6 +42,12 @@
 #include <linux/notifier.h>
 #include <linux/mutex.h>
 #include <linux/delay.h>
+#include <linux/circ_buf.h>
+#include <linux/poll.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/spinlock.h>
+#include <linux/uidgid.h>
 
 #ifdef CONFIG_SEC_OOM_KILLER
 #define MULTIPLE_OOM_KILLER
@@ -132,6 +138,129 @@ static bool protected_apps(char *comm)
 		return 1;
 	return 0;
 }
+
+/*
+ * Kill events for userspace (Android common "lowmemorykiller: add kill event reporting"): lmkd polls
+ * /proc/lowmemorykiller when it uses this driver and forwards each kill to ActivityManager, which then
+ * records REASON_LOW_MEMORY in ApplicationExitInfo. Each read at offset 0 returns and consumes one event:
+ * "pid uid tgid minflt majflt rss_pages oom_score_adj min_score_adj starttime_ticks\ncomm\n".
+ * Events are dropped while the buffer is full; an empty buffer reads as -EAGAIN (both as upstream).
+ */
+#define LMK_MAX_EVENTS 16	/* power of 2 */
+
+struct lmk_event {
+	pid_t pid;
+	uid_t uid;
+	pid_t group_leader_pid;
+	unsigned long min_flt;
+	unsigned long maj_flt;
+	unsigned long rss_in_pages;
+	short oom_score_adj;
+	short min_score_adj;
+	unsigned long long start_time;
+	char taskname[TASK_COMM_LEN];
+};
+
+static struct lmk_event lmk_events[LMK_MAX_EVENTS];
+static unsigned int lmk_event_head, lmk_event_tail;
+static DEFINE_SPINLOCK(lmk_event_lock);
+static DECLARE_WAIT_QUEUE_HEAD(lmk_event_wait);
+
+/* called under rcu_read_lock() with the victim that was just sent SIGKILL */
+static void lmk_record_kill(struct task_struct *selected, short oom_score_adj, short min_score_adj)
+{
+	struct task_struct *leader = selected->group_leader;
+	struct task_struct *t;
+	struct lmk_event *ev;
+	unsigned long min_flt, maj_flt, rss = 0;
+
+	/* the whole thread group is killed: report the process, as lmkd only logs group leaders */
+	min_flt = leader->signal->min_flt;
+	maj_flt = leader->signal->maj_flt;
+	t = leader;
+	do {
+		min_flt += t->min_flt;
+		maj_flt += t->maj_flt;
+	} while_each_thread(leader, t);
+
+	t = find_lock_task_mm(selected);
+	if (t) {
+		rss = get_mm_rss(t->mm);
+		task_unlock(t);
+	}
+
+	spin_lock(&lmk_event_lock);
+	if (CIRC_SPACE(lmk_event_head, lmk_event_tail, LMK_MAX_EVENTS) < 1) {
+		spin_unlock(&lmk_event_lock);
+		return;
+	}
+	ev = &lmk_events[lmk_event_head];
+	ev->pid = task_tgid_nr(selected);
+	ev->group_leader_pid = task_pid_nr(leader);
+	ev->uid = from_kuid_munged(&init_user_ns, task_uid(selected));
+	ev->min_flt = min_flt;
+	ev->maj_flt = maj_flt;
+	ev->rss_in_pages = rss;
+	ev->oom_score_adj = oom_score_adj;
+	ev->min_score_adj = min_score_adj;
+	ev->start_time = nsec_to_clock_t(timespec_to_ns(&leader->real_start_time));
+	memcpy(ev->taskname, leader->comm, TASK_COMM_LEN);
+	ev->taskname[TASK_COMM_LEN - 1] = '\0';
+	lmk_event_head = (lmk_event_head + 1) & (LMK_MAX_EVENTS - 1);
+	spin_unlock(&lmk_event_lock);
+
+	wake_up_interruptible(&lmk_event_wait);
+}
+
+static int lmk_event_show(struct seq_file *s, void *unused)
+{
+	struct lmk_event ev;
+
+	spin_lock(&lmk_event_lock);
+	if (lmk_event_head == lmk_event_tail) {
+		spin_unlock(&lmk_event_lock);
+		/*
+		 * -EAGAIN, not 0 (as upstream): an empty show advances the seq_file index to 1, and
+		 * lmkd's later pread()s at offset 0 then never call show again (they return 0 forever
+		 * while poll reports POLLIN -> lmkd spins).
+		 */
+		return -EAGAIN;
+	}
+	ev = lmk_events[lmk_event_tail];
+	lmk_event_tail = (lmk_event_tail + 1) & (LMK_MAX_EVENTS - 1);
+	spin_unlock(&lmk_event_lock);
+
+	seq_printf(s, "%d %u %d %lu %lu %lu %hd %hd %llu\n%s\n",
+		   ev.pid, ev.uid, ev.group_leader_pid, ev.min_flt, ev.maj_flt,
+		   ev.rss_in_pages, ev.oom_score_adj, ev.min_score_adj, ev.start_time,
+		   ev.taskname);
+	return 0;
+}
+
+static unsigned int lmk_event_poll(struct file *file, poll_table *wait)
+{
+	unsigned int ret = 0;
+
+	poll_wait(file, &lmk_event_wait, wait);
+	spin_lock(&lmk_event_lock);
+	if (lmk_event_head != lmk_event_tail)
+		ret = POLLIN | POLLRDNORM;
+	spin_unlock(&lmk_event_lock);
+	return ret;
+}
+
+static int lmk_event_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, lmk_event_show, NULL);
+}
+
+static const struct file_operations lmk_event_fops = {
+	.open = lmk_event_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.poll = lmk_event_poll,
+	.release = single_release,
+};
 
 static int lowmem_shrink(struct shrinker *s, struct shrink_control *sc)
 {
@@ -284,6 +413,7 @@ static int lowmem_shrink(struct shrinker *s, struct shrink_control *sc)
 		lowmem_deathpending_timeout = jiffies + HZ;
 		send_sig(SIGKILL, selected, 0);
 		set_tsk_thread_flag(selected, TIF_MEMDIE);
+		lmk_record_kill(selected, selected_oom_score_adj, min_score_adj);
 		rem -= selected_tasksize;
 		rcu_read_unlock();
 		lowmem_lmkcount++;
@@ -492,6 +622,7 @@ static int android_oom_handler(struct notifier_block *nb,
 				     selected_oom_score_adj[i],
 				     selected_tasksize[i]);
 			send_sig(SIGKILL, selected[i], 0);
+			lmk_record_kill(selected[i], selected_oom_score_adj[i], 0);
 			rem -= selected_tasksize[i];
 			*freed += (unsigned long)selected_tasksize[i];
 #ifdef OOM_COUNT_READ
@@ -506,6 +637,7 @@ static int android_oom_handler(struct notifier_block *nb,
 			     selected->pid, selected->comm,
 			     selected_oom_score_adj, selected_tasksize);
 		send_sig(SIGKILL, selected, 0);
+		lmk_record_kill(selected, selected_oom_score_adj, 0);
 		set_tsk_thread_flag(selected, TIF_MEMDIE);
 		rem -= selected_tasksize;
 		*freed += (unsigned long)selected_tasksize;
@@ -534,6 +666,9 @@ static struct shrinker lowmem_shrinker = {
 static int __init lowmem_init(void)
 {
 	register_shrinker(&lowmem_shrinker);
+	/* read by lmkd (SELinux: proc_lowmemorykiller); 0444 as upstream */
+	if (!proc_create("lowmemorykiller", 0444, NULL, &lmk_event_fops))
+		pr_warn("lowmemorykiller: cannot create /proc/lowmemorykiller\n");
 #ifdef CONFIG_SEC_OOM_KILLER
 	register_oom_notifier(&android_oom_notifier);
 #endif
@@ -542,6 +677,7 @@ static int __init lowmem_init(void)
 
 static void __exit lowmem_exit(void)
 {
+	remove_proc_entry("lowmemorykiller", NULL);
 	unregister_shrinker(&lowmem_shrinker);
 }
 
