@@ -23,6 +23,9 @@
 #include <linux/export.h>
 #include <linux/hid.h>
 #include <linux/workqueue.h>
+#include <linux/aio.h>
+#include <linux/mmu_context.h>
+#include <linux/uio.h>
 #include <asm/unaligned.h>
 
 #include <linux/usb/composite.h>
@@ -355,6 +358,24 @@ struct ffs_epfile {
 	unsigned char			isoc;	/* P: ffs->eps_lock */
 
 	unsigned char			_pad;
+};
+
+/*
+ * One asynchronous (io_submit) transfer on an endpoint file. Android 12 adbd only talks to FunctionFS
+ * this way (UsbFfsConnection: IOCB_CMD_PREAD/PWRITE + IOCB_FLAG_RESFD, no legacy blocking path).
+ */
+struct ffs_io_data {
+	bool read;
+	struct kiocb *kiocb;
+	struct ffs_data *ffs;		/* eps_lock; alive while kiocb holds its file */
+	struct iovec *iovec;		/* read: copy of the caller's iovec */
+	unsigned long nr_segs;
+	size_t len;
+	char *buf;
+	struct mm_struct *mm;		/* read: mm_count reference, for the copy-out worker */
+	struct work_struct work;
+	struct usb_ep *ep;
+	struct usb_request *req;
 };
 
 static int  __must_check ffs_epfiles_create(struct ffs_data *ffs);
@@ -946,6 +967,282 @@ error:
 	return ret;
 }
 
+/*
+ * Asynchronous I/O (port of v3.15 "usb: gadget: f_fs: add aio support" to the 3.10 aio core).
+ * Differences from upstream: the cancel callback is installed and the request queued under eps_lock
+ * (a cancel can never run between the two, and never sees a freed io_data: the completion worker
+ * clears kiocb->private under eps_lock first); the request is allocated outside the spinlock; the
+ * read copy-out only runs if the submitter's mm still has users; error paths free everything.
+ * Cancel (io_cancel, io_destroy) dequeues the request; s3c_udc's done() stops the endpoint DMA of an
+ * active request before completing it, and the 3.10 io_destroy waits for that completion.
+ */
+static void ffs_user_copy_worker(struct work_struct *work)
+{
+	struct ffs_io_data *io_data = container_of(work, struct ffs_io_data, work);
+	struct kiocb *kiocb = io_data->kiocb;
+	int ret = io_data->req->status ? io_data->req->status : io_data->req->actual;
+
+	if (io_data->read && ret > 0) {
+		struct mm_struct *mm = io_data->mm;
+		size_t pos = 0;
+		unsigned long i;
+
+		/* req->length is rounded up for OUT endpoints */
+		ret = min_t(size_t, ret, io_data->len);
+		if (atomic_inc_not_zero(&mm->mm_users)) {
+			use_mm(mm);
+			for (i = 0; i < io_data->nr_segs && pos < ret; i++) {
+				size_t len = min_t(size_t, ret - pos, io_data->iovec[i].iov_len);
+
+				if (unlikely(copy_to_user(io_data->iovec[i].iov_base,
+							  io_data->buf + pos, len))) {
+					ret = -EFAULT;
+					break;
+				}
+				pos += len;
+			}
+			unuse_mm(mm);
+			mmput(mm);
+		} else {
+			ret = -EFAULT;
+		}
+	}
+
+	spin_lock_irq(&io_data->ffs->eps_lock);
+	kiocb->private = NULL;
+	spin_unlock_irq(&io_data->ffs->eps_lock);
+
+	aio_complete(kiocb, ret, ret);
+
+	usb_ep_free_request(io_data->ep, io_data->req);
+	if (io_data->read) {
+		mmdrop(io_data->mm);
+		kfree(io_data->iovec);
+	}
+	kfree(io_data->buf);
+	kfree(io_data);
+}
+
+static void ffs_epfile_async_io_complete(struct usb_ep *_ep, struct usb_request *req)
+{
+	struct ffs_io_data *io_data = req->context;
+
+	ENTER();
+
+	/* IRQ context (or s3c dequeue under the udc lock): copy out and complete in process context */
+	INIT_WORK(&io_data->work, ffs_user_copy_worker);
+	schedule_work(&io_data->work);
+}
+
+/*
+ * 3.10 cancel callback: called once, with ki_cancel already KIOCB_CANCELLED and an extra kiocb
+ * reference taken by kiocb_cancel() that the callback must drop (as gadgetfs' ep_aio_cancel does;
+ * the 3.15 f_fs code has no aio_put_req because its aio core takes no such reference). Without it
+ * every request cancelled by io_destroy leaks with its file reference: the endpoint files never
+ * close, FunctionFS never resets, and the next adbd cannot set the function up again.
+ */
+static int ffs_aio_cancel(struct kiocb *kiocb, struct io_event *res)
+{
+	struct ffs_epfile *epfile = kiocb->ki_filp->private_data;
+	struct ffs_io_data *io_data;
+	int value = -EINVAL;
+
+	ENTER();
+
+	spin_lock_irq(&epfile->ffs->eps_lock);
+	io_data = kiocb->private;
+	if (io_data && io_data->ep && io_data->req)
+		value = usb_ep_dequeue(io_data->ep, io_data->req);
+	spin_unlock_irq(&epfile->ffs->eps_lock);
+
+	aio_put_req(kiocb);
+	return value;
+}
+
+static void ffs_io_data_free(struct ffs_io_data *io_data)
+{
+	if (io_data->read) {
+		if (io_data->mm)
+			mmdrop(io_data->mm);
+		kfree(io_data->iovec);
+	}
+	kfree(io_data->buf);
+	kfree(io_data);
+}
+
+static ssize_t ffs_epfile_aio_io(struct kiocb *kiocb, const struct iovec *iovec,
+				 unsigned long nr_segs, bool read)
+{
+	struct file *file = kiocb->ki_filp;
+	struct ffs_epfile *epfile = file->private_data;
+	struct ffs_io_data *io_data;
+	struct usb_request *req;
+	struct usb_ep *uep = NULL;
+	struct ffs_ep *ep;
+	size_t len = iov_length(iovec, nr_segs);
+	size_t data_len;
+	ssize_t ret;
+	int halt;
+
+	ENTER();
+
+	if (is_sync_kiocb(kiocb)) {
+		/*
+		 * readv/writev/splice reach ->aio_read/->aio_write with a sync kiocb (no kioctx, so no
+		 * cancel callback possible): plain synchronous transfers, one per segment.
+		 */
+		ssize_t total = 0;
+		unsigned long i;
+
+		for (i = 0; i < nr_segs; i++) {
+			ret = ffs_epfile_io(file, iovec[i].iov_base, iovec[i].iov_len, read);
+			if (ret < 0)
+				return total ? total : ret;
+			total += ret;
+			if (ret != iovec[i].iov_len)
+				break;
+		}
+		return total;
+	}
+
+	if (atomic_read(&epfile->error))
+		return -ENODEV;
+	if (WARN_ON(epfile->ffs->state != FFS_ACTIVE))
+		return -ENODEV;
+
+	/* Wait for endpoint to be enabled */
+	ep = epfile->ep;
+	if (!ep) {
+		if (file->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+		ret = wait_event_interruptible(epfile->wait, (ep = epfile->ep));
+		if (ret)
+			return -EINTR;
+	}
+
+	halt = !read == !epfile->in;
+	if (halt) {
+		if (epfile->isoc)
+			return -EINVAL;
+		ret = ffs_mutex_lock(&epfile->mutex, file->f_flags & O_NONBLOCK);
+		if (unlikely(ret))
+			return ret;
+		spin_lock_irq(&epfile->ffs->eps_lock);
+		if (likely(epfile->ep == ep) && !WARN_ON(!ep->ep))
+			usb_ep_set_halt(ep->ep);
+		spin_unlock_irq(&epfile->ffs->eps_lock);
+		mutex_unlock(&epfile->mutex);
+		return -EBADMSG;
+	}
+
+	io_data = kzalloc(sizeof(*io_data), GFP_KERNEL);
+	if (unlikely(!io_data))
+		return -ENOMEM;
+	io_data->read = read;
+	io_data->kiocb = kiocb;
+	io_data->ffs = epfile->ffs;
+	io_data->len = len;
+	io_data->nr_segs = nr_segs;
+
+	/* same OUT rounding as the synchronous path (multiple of the max packet size) */
+	data_len = read ? round_up(len, 1024) : len;
+	io_data->buf = kmalloc(data_len ? data_len : 1, GFP_KERNEL);
+	if (unlikely(!io_data->buf)) {
+		ret = -ENOMEM;
+		goto err_free;
+	}
+
+	if (read) {
+		io_data->iovec = kmalloc_array(nr_segs, sizeof(*iovec), GFP_KERNEL);
+		if (unlikely(!io_data->iovec)) {
+			ret = -ENOMEM;
+			goto err_free;
+		}
+		memcpy(io_data->iovec, iovec, nr_segs * sizeof(*iovec));
+		io_data->mm = current->mm;
+		atomic_inc(&io_data->mm->mm_count);
+	} else {
+		size_t pos = 0;
+		unsigned long i;
+
+		for (i = 0; i < nr_segs; i++) {
+			if (unlikely(copy_from_user(io_data->buf + pos, iovec[i].iov_base,
+						    iovec[i].iov_len))) {
+				ret = -EFAULT;
+				goto err_free;
+			}
+			pos += iovec[i].iov_len;
+		}
+	}
+
+	/* the function may be unbound while we sleep, which frees *ep: keep the usb_ep, it stays */
+	spin_lock_irq(&epfile->ffs->eps_lock);
+	if (epfile->ep == ep)
+		uep = ep->ep;
+	spin_unlock_irq(&epfile->ffs->eps_lock);
+	if (unlikely(!uep)) {
+		ret = -ESHUTDOWN;
+		goto err_free;
+	}
+
+	req = usb_ep_alloc_request(uep, GFP_KERNEL);
+	if (unlikely(!req)) {
+		ret = -ENOMEM;
+		goto err_free;
+	}
+	req->buf = io_data->buf;
+	req->length = data_len;
+	req->context = io_data;
+	req->complete = ffs_epfile_async_io_complete;
+
+	ret = ffs_mutex_lock(&epfile->mutex, file->f_flags & O_NONBLOCK);
+	if (unlikely(ret))
+		goto err_free_req;
+
+	spin_lock_irq(&epfile->ffs->eps_lock);
+	if (epfile->ep != ep || ep->ep != uep) {
+		/* In the meantime, endpoint got disabled or changed. */
+		spin_unlock_irq(&epfile->ffs->eps_lock);
+		mutex_unlock(&epfile->mutex);
+		ret = -ESHUTDOWN;
+		goto err_free_req;
+	}
+	io_data->ep = ep->ep;
+	io_data->req = req;
+	kiocb->private = io_data;
+	kiocb_set_cancel_fn(kiocb, ffs_aio_cancel);
+	ret = usb_ep_queue(ep->ep, req, GFP_ATOMIC);
+	if (unlikely(ret)) {
+		/* a cancel waiting for eps_lock now finds no io_data */
+		kiocb->private = NULL;
+		spin_unlock_irq(&epfile->ffs->eps_lock);
+		mutex_unlock(&epfile->mutex);
+		goto err_free_req;
+	}
+	spin_unlock_irq(&epfile->ffs->eps_lock);
+	mutex_unlock(&epfile->mutex);
+
+	return -EIOCBQUEUED;
+
+err_free_req:
+	usb_ep_free_request(uep, req);
+err_free:
+	ffs_io_data_free(io_data);
+	return ret;
+}
+
+static ssize_t ffs_epfile_aio_write(struct kiocb *kiocb, const struct iovec *iovec,
+				    unsigned long nr_segs, loff_t loff)
+{
+	return ffs_epfile_aio_io(kiocb, iovec, nr_segs, false);
+}
+
+static ssize_t ffs_epfile_aio_read(struct kiocb *kiocb, const struct iovec *iovec,
+				   unsigned long nr_segs, loff_t loff)
+{
+	return ffs_epfile_aio_io(kiocb, iovec, nr_segs, true);
+}
+
 static ssize_t
 ffs_epfile_write(struct file *file, const char __user *buf, size_t len,
 		 loff_t *ptr)
@@ -1038,6 +1335,8 @@ static const struct file_operations ffs_epfile_operations = {
 	.open =		ffs_epfile_open,
 	.write =	ffs_epfile_write,
 	.read =		ffs_epfile_read,
+	.aio_write =	ffs_epfile_aio_write,
+	.aio_read =	ffs_epfile_aio_read,
 	.release =	ffs_epfile_release,
 	.unlocked_ioctl =	ffs_epfile_ioctl,
 };

@@ -621,8 +621,12 @@ void aio_complete(struct kiocb *iocb, long res, long res2)
 	 */
 	if (unlikely(xchg(&iocb->ki_cancel,
 			  KIOCB_CANCELLED) == KIOCB_CANCELLED)) {
-		atomic_dec(&ctx->reqs_active);
-		/* Still need the wake_up in case free_ioctx is waiting */
+		/*
+		 * put_rq drops reqs_active and wakes free_ioctx. (3.10 decremented here as well: every
+		 * cancelled request counted twice, reqs_active went negative, free_ioctx stopped waiting
+		 * early and freed the kioctx under completions still in flight. 3.10 had no in-tree
+		 * cancel user besides gadgetfs; FunctionFS aio (adbd) cancels on every io_destroy.)
+		 */
 		goto put_rq;
 	}
 
