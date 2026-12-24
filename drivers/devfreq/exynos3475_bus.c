@@ -900,7 +900,12 @@ struct dmc_phy_dfs_mif_table {
 static struct dmc_drex_dfs_mif_table dfs_drex_mif_table_1_5G[] = {
 		      /* RfcPb, TimingRow, TimingData, TimingPower, Rdfetch */
 	DREX_TIMING_PARA(0x26, 0x57588652, 0x4740167A, 0x4C5B4746, 0x2), /* L0 */
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+	/* 728 MHz is above the stock 666: use the 825 MHz cycle counts, about 13% more time per DRAM timing */
+	DREX_TIMING_PARA(0x26, 0x57588652, 0x4740167A, 0x4C5B4746, 0x2), /* L1 */
+#else
 	DREX_TIMING_PARA(0x21, 0x4D478590, 0x3630167A, 0x44513636, 0x2), /* L1 */
+#endif
 	DREX_TIMING_PARA(0x1F, 0x4747754F, 0x3630166A, 0x404A3635, 0x2), /* L2 */
 	DREX_TIMING_PARA(0x1A, 0x3B36644D, 0x3630165A, 0x343E3535, 0x2), /* L3 */
 	DREX_TIMING_PARA(0x13, 0x2C34534A, 0x2620164A, 0x282E2425, 0x2), /* L4 */
@@ -912,7 +917,12 @@ static struct dmc_drex_dfs_mif_table dfs_drex_mif_table_1_5G[] = {
 static struct dmc_drex_dfs_mif_table dfs_drex_mif_table_1G[] = {
 		      /* RfcPb, TimingRow, TimingData, TimingPower, Rdfetch */
 	DREX_TIMING_PARA(0x19, 0x36588652, 0x4740167A, 0x4C3A4746, 0x2), /* L0 */
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+	/* 728 MHz is above the stock 666: use the 825 MHz cycle counts, about 13% more time per DRAM timing */
+	DREX_TIMING_PARA(0x19, 0x36588652, 0x4740167A, 0x4C3A4746, 0x2), /* L1 */
+#else
 	DREX_TIMING_PARA(0x16, 0x30478590, 0x3630167A, 0x44333636, 0x2), /* L1 */
+#endif
 	DREX_TIMING_PARA(0x15, 0x2C47754F, 0x3630166A, 0x402F3635, 0x2), /* L2 */
 	DREX_TIMING_PARA(0x11, 0x2536644D, 0x3630165A, 0x34283535, 0x2), /* L3 */
 	DREX_TIMING_PARA( 0xD, 0x1B34534A, 0x2620164A, 0x281D2425, 0x2), /* L4 */

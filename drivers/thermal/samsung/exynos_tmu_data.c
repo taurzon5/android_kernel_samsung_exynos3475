@@ -745,8 +745,19 @@ static const struct exynos_tmu_registers exynos3475_tmu_registers = {
 	.emul_time_mask = EXYNOS_TMU2807_NEXT_TIME_MASK,
 };
 
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+/* give up the overclock first */
+#define EXYNOS3475_FIRST_TRIP	78
+#define EXYNOS3475_FIRST_CLIP	(1300 * 1000)
+#define EXYNOS3475_SECOND_CLIP	(1196 * 1000)
+#else
+#define EXYNOS3475_FIRST_TRIP	76
+#define EXYNOS3475_FIRST_CLIP	(1105 * 1000)
+#define EXYNOS3475_SECOND_CLIP	(1105 * 1000)
+#endif
+
 #define EXYNOS3475_TMU_DATA \
-	.trigger_levels[0] = 76, \
+	.trigger_levels[0] = EXYNOS3475_FIRST_TRIP, \
 	.trigger_levels[1] = 81, \
 	.trigger_levels[2] = 86, \
 	.trigger_levels[3] = 91, \
@@ -783,11 +794,11 @@ static const struct exynos_tmu_registers exynos3475_tmu_registers = {
 	.second_point_trim = 85, \
 	.default_temp_offset = 25, \
 	.freq_tab[0] = { \
-		.freq_clip_max = 1105 * 1000, \
-		.temp_level = 76, \
+		.freq_clip_max = EXYNOS3475_FIRST_CLIP, \
+		.temp_level = EXYNOS3475_FIRST_TRIP, \
 	}, \
 	.freq_tab[1] = { \
-		.freq_clip_max = 1105 * 1000, \
+		.freq_clip_max = EXYNOS3475_SECOND_CLIP, \
 		.temp_level = 81, \
 	}, \
 	.freq_tab[2] = { \

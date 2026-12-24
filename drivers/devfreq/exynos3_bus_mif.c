@@ -140,13 +140,21 @@ static int exynos3_init_mif_table(struct device *dev,
 		if (!volt)
 			volt = devfreq_mif_opp_list[i].volt;
 
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+		/* above the stock 666 MHz: add 25 mV, up to MIF_MAX_VOLT in mach/asv-exynos3475.h */
+		if (freq >= 728000)
+			volt = min(volt + 25000, 1106250U);
+#endif
+
 		exynos3_devfreq_mif_profile.freq_table[i] = freq;
 		devfreq_mif_opp_list[i].volt = volt;
 
 		ret = opp_add(dev, freq, volt);
 
+#ifndef CONFIG_EXYNOS3475_OVERCLOCK
 		opp_disable(dev, devfreq_mif_opp_list[0].freq);
 		opp_disable(dev, devfreq_mif_opp_list[1].freq);
+#endif
 
 		if (ret) {
 			pr_err("DEVFREQ(MIF) : Failed to add opp entries %uKhz, %uV\n", freq, volt);
@@ -237,6 +245,10 @@ static int exynos3_devfreq_mif_probe(struct platform_device *pdev)
 		goto err_freqtable;
 	}
 
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+	/* the device tree has the stock limit */
+	cal_qos_max = 728000;
+#endif
 	exynos3_devfreq_mif_governor_data.cal_qos_max = (unsigned long)cal_qos_max;
 	exynos3_qos_mif.default_qos = (unsigned long)default_qos;
 	exynos3_devfreq_mif_profile.initial_freq = (unsigned long)initial_freq;
