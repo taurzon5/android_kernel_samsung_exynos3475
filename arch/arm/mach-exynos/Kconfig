@@ -51,6 +51,24 @@ config SOC_EXYNOS3475
 	help
 	  Enable EXYNOS3 SoC support
 
+config EXYNOS3475_OVERCLOCK
+	bool "Overclock the CPU, GPU and memory (UNSTABLE, can corrupt data)"
+	depends on SOC_EXYNOS3475
+	default n
+	help
+	  Raise the top clocks above Samsung's limits, with higher voltages:
+	  CPU 1300 -> 1404 MHz, GPU 667 -> 933 MHz, memory 666 -> 728 MHz
+	  (memory stays at 666 MHz while the GPU runs at 667 MHz or more).
+
+	  WARNING: this runs the hardware out of specification. It can cause
+	  crashes, reboots, freezes and silent memory or data corruption, and
+	  more heat and battery drain. How far a chip can go differs from
+	  device to device. It was only tested on one SM-T377W; earlier
+	  settings of this same overclock crashed that tablet. The CPU gives
+	  up the extra speed when it gets hot; the GPU has NO thermal limit.
+
+	  If unsure, say N. Say N before reporting any bug.
+
 config CPU_EXYNOS4210
 	bool "SAMSUNG EXYNOS4210"
 	default y

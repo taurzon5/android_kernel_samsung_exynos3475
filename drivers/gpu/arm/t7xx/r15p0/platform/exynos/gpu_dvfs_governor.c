@@ -275,6 +275,14 @@ static int gpu_dvfs_update_asv_table(struct exynos_context *platform)
 		}
 
 		voltage = get_match_volt(ID_G3D, dvfs_table[i].clock*1000);
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+		/*
+		 * The ASV table stops at 667 MHz. Above it get_match_volt() returns the
+		 * G3D maximum (1.2 V), less than those levels need: keep the DVFS table's.
+		 */
+		if (dvfs_table[i].clock > 667)
+			voltage = 0;
+#endif
 		if (voltage > 0)
 			dvfs_table[i].voltage = voltage;
 		GPU_LOG(DVFS_WARNING, DUMMY, 0u, 0u, "G3D %dKhz ASV is %duV\n", dvfs_table[i].clock*1000, dvfs_table[i].voltage);

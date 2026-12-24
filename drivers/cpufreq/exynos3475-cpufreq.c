@@ -230,11 +230,26 @@ static void __init set_volt_table(void)
 		else
 			exynos3475_volt_table[i] = asv_volt;
 
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+		/* above the stock 1300 MHz: add 25 mV, up to CPU_MAX_VOLT in mach/asv-exynos3475.h */
+		if (i <= L1)
+			exynos3475_volt_table[i] = min(exynos3475_volt_table[i] + 25000,
+						       1381250U);
+#endif
+
 		pr_info("CPUFREQ: L%d : %d uV\n", i,
 				exynos3475_volt_table[i]);
 	}
 
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+	/*
+	 * 1.4GHz. Do not raise this to L0 (1.5GHz): it needs more than
+	 * CPU_MAX_VOLT and corrupts instruction fetches.
+	 */
+	max_support_idx = L1;
+#else
 	max_support_idx = L2;	/* 1.3GHz */
+#endif
 	min_support_idx = L11;	/* 400MHz */
 	pr_info("CPUFREQ : max_freq : L%d %u khz\n", max_support_idx,
 		exynos3475_freq_table[max_support_idx].frequency);

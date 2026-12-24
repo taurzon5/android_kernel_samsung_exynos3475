@@ -51,7 +51,19 @@ void __iomem *g3d1_outstanding_regs;
 /*  clk,vol,abb,min,max,down stay, time, pm_qos mem,
 	pm_qos int, pm_qos cpu_kfc_min, pm_qos cpu_egl_max */
 static gpu_dvfs_info gpu_dvfs_table_default[] = {
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+	/*
+	 * No ASV data above 667 MHz: these voltages are used as they are, plus
+	 * GPU_VOLTAGE_OFFSET_MARGIN. The rail (vdd_core) is shared with MIF and INT.
+	 */
+	{933, 1275000, 0,  99, 100, 1, 0, 666000, 275000,  897000, 1500000},
+	{866, 1250000, 0,  99,  99, 1, 0, 666000, 275000,  897000, 1500000},
+	{799, 1200000, 0,  99,  99, 1, 0, 666000, 275000,  897000, 1500000},
+	{732, 1200000, 0,  99,  99, 1, 0, 666000, 275000,  897000, 1500000},
+	{667, 1168750, 0,  99,  99, 1, 0, 666000, 275000,  897000, 1500000},
+#else
 	{667, 1168750, 0,  99, 100, 1, 0, 666000, 275000,  897000, 1500000},
+#endif
 	{533, 1062500, 0,  98,  99, 1, 0, 559000, 275000,  897000, 1500000},
 	{350,  900000, 0,  90,  98, 1, 0, 413000, 275000,  507000, 1500000},
 	{266,  900000, 0,  78,  95, 1, 0, 413000, 275000,  507000, 1500000},
@@ -63,8 +75,13 @@ static int mif_min_table[] = {
 };
 
 static gpu_attribute gpu_config_attributes[] = {
+#ifdef CONFIG_EXYNOS3475_OVERCLOCK
+	{GPU_MAX_CLOCK, 933},
+	{GPU_MAX_CLOCK_LIMIT, 933},
+#else
 	{GPU_MAX_CLOCK, 667},
 	{GPU_MAX_CLOCK_LIMIT, 667},
+#endif
 	{GPU_MIN_CLOCK, 160},
 	{GPU_DVFS_START_CLOCK, 160},
 	{GPU_DVFS_BL_CONFIG_CLOCK, 160},
