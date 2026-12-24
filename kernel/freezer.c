@@ -42,8 +42,20 @@ bool freezing_slow_path(struct task_struct *p)
 	if (p->flags & PF_NOFREEZE)
 		return false;
 
-	if (test_thread_flag(TIF_MEMDIE))
+	/* upstream 3.19 51fae6da64: the task being asked about, not current */
+	if (test_tsk_thread_flag(p, TIF_MEMDIE))
 		return false;
+
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	/*
+	 * cgroup2 compat cgroup.freeze: frozen tasks stay killable (cgroup v2 semantics, android
+	 * "freezer: Optionally killable freezer"). __fatal_signal_pending() reads the queued SIGKILL
+	 * itself: fatal_signal_pending() also needs TIF_SIGPENDING, which __refrigerator() clears
+	 * before sleeping, so a SIGKILL racing with that clear would otherwise go unnoticed.
+	 */
+	if (p->cgroup2_frozen && !__fatal_signal_pending(p))
+		return true;
+#endif
 
 	if (pm_nosig_freezing || cgroup_freezing(p))
 		return true;
@@ -61,12 +73,17 @@ bool __refrigerator(bool check_kthr_stop)
 	/* Hmm, should we be allowed to suspend when there are realtime
 	   processes around? */
 	bool was_frozen = false;
+	bool killable = false, cleared_sigpending = false;
 	long save = current->state;
 
 	pr_debug("%s entered refrigerator\n", current->comm);
 
 	for (;;) {
-		set_current_state(TASK_UNINTERRUPTIBLE);
+#ifdef CONFIG_CGROUP_V2_COMPAT
+		/* cgroup2-frozen tasks sleep interruptibly so that SIGKILL wakes them */
+		killable = current->cgroup2_frozen;
+#endif
+		set_current_state(killable ? TASK_INTERRUPTIBLE : TASK_UNINTERRUPTIBLE);
 
 		spin_lock_irq(&freezer_lock);
 		current->flags |= PF_FROZEN;
@@ -78,7 +95,23 @@ bool __refrigerator(bool check_kthr_stop)
 		if (!(current->flags & PF_FROZEN))
 			break;
 		was_frozen = true;
+		/*
+		 * No SIGKILL is queued (freezing() would be false): drop TIF_SIGPENDING so that a
+		 * pending non-fatal signal does not turn the interruptible sleep into a busy loop.
+		 * A SIGKILL sets it again and wakes us; recalc_sigpending() below restores it for
+		 * the other signals once we are thawed.
+		 */
+		if (killable) {
+			clear_thread_flag(TIF_SIGPENDING);
+			cleared_sigpending = true;
+		}
 		schedule();
+	}
+
+	if (cleared_sigpending) {
+		spin_lock_irq(&current->sighand->siglock);
+		recalc_sigpending();
+		spin_unlock_irq(&current->sighand->siglock);
 	}
 
 	pr_debug("%s left refrigerator\n", current->comm);

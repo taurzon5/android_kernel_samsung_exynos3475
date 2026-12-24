@@ -833,6 +833,17 @@ menuconfig CGROUPS
 
 if CGROUPS
 
+config CGROUP_V2_COMPAT
+	bool "cgroup2 filesystem (cgroup v2 compatibility hierarchy)"
+	help
+	  Provide a "cgroup2" filesystem type for Android 12+ userspace. It
+	  mounts a hierarchy without controllers on the 3.10 cgroup core and
+	  behaves like the cgroup v2 root for what Android uses: per-app
+	  uid_<uid>/pid_<pid> process groups (cgroup.procs, mkdir/rmdir),
+	  "0::<path>" lines in /proc/<pid>/cgroup, cgroup.freeze and, with
+	  CGROUP_BPF, eBPF programs attached to the hierarchy root.
+	  Controllers and cgroup.subtree_control are not available.
+
 config CGROUP_DEBUG
 	bool "Example debug cgroup subsystem"
 	default n

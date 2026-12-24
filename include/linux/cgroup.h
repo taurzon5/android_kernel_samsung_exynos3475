@@ -239,6 +239,12 @@ struct cgroup {
 
 	/* directory xattrs */
 	struct simple_xattrs xattrs;
+
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	/* cgroup2 compat "cgroup.freeze" (kernel/cgroup.c) */
+	bool v2_freeze;		/* written 1 to this cgroup (P: cgroup_mutex) */
+	bool v2_e_freeze;	/* frozen by itself or an ancestor (W: cgroup_mutex + css_set_lock) */
+#endif
 };
 
 #define MAX_CGROUP_ROOT_NAMELEN 64
@@ -893,5 +899,11 @@ static inline int cgroup_attach_task_all(struct task_struct *from,
 }
 
 #endif /* !CONFIG_CGROUPS */
+
+#ifdef CONFIG_CGROUP_V2_COMPAT
+/* cgroup2 compatibility hierarchy (kernel/cgroup.c) */
+struct cgroup *cgroup_get_from_fd(int fd);
+void cgroup_put(struct cgroup *cgrp);
+#endif
 
 #endif /* _LINUX_CGROUP_H */
