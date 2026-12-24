@@ -271,6 +271,7 @@ static inline void perf_check_microcode(void) { }
  static inline void amd_pmu_disable_virt(void) { }
 #endif
 
-#define arch_perf_out_copy_user copy_from_user_nmi
+/* DEFINE_OUTPUT_COPY counts bytes not copied (0a196848ca36); copy_from_user_nmi returns bytes copied */
+#define arch_perf_out_copy_user(dst, src, n) ((n) - copy_from_user_nmi(dst, src, n))
 
 #endif /* _ASM_X86_PERF_EVENT_H */
