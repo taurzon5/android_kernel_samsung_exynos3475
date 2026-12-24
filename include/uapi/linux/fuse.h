@@ -228,6 +228,8 @@ struct fuse_file_lock {
  * FUSE_READDIRPLUS_AUTO: adaptive readdirplus
  * FUSE_ASYNC_DIO: asynchronous direct I/O submission
  * FUSE_WRITEBACK_CACHE: use writeback cache for buffered writes
+ * FUSE_PASSTHROUGH: Android FUSE passthrough (read/write/mmap go to a lower file
+ *		     registered with FUSE_DEV_IOC_PASSTHROUGH_OPEN)
  */
 #define FUSE_ASYNC_READ		(1 << 0)
 #define FUSE_POSIX_LOCKS	(1 << 1)
@@ -246,6 +248,7 @@ struct fuse_file_lock {
 #define FUSE_READDIRPLUS_AUTO	(1 << 14)
 #define FUSE_ASYNC_DIO		(1 << 15)
 #define FUSE_WRITEBACK_CACHE	(1 << 16)
+#define FUSE_PASSTHROUGH	(1 << 31)
 
 /**
  * CUSE INIT request/reply flags
@@ -470,7 +473,7 @@ struct fuse_create_in {
 struct fuse_open_out {
 	uint64_t	fh;
 	uint32_t	open_flags;
-	uint32_t	padding;
+	uint32_t	passthrough_fh;	/* FUSE_PASSTHROUGH: id from FUSE_DEV_IOC_PASSTHROUGH_OPEN */
 };
 
 struct fuse_release_in {
@@ -744,5 +747,10 @@ struct fuse_notify_retrieve_in {
 	uint64_t	dummy3;
 	uint64_t	dummy4;
 };
+
+/* Device ioctls (Android passthrough ABI, android12-5.10 "V2"): the argument is the
+ * lower file descriptor, the return value the id to put in fuse_open_out.passthrough_fh */
+#define FUSE_DEV_IOC_MAGIC		229
+#define FUSE_DEV_IOC_PASSTHROUGH_OPEN	_IOW(FUSE_DEV_IOC_MAGIC, 126, uint32_t)
 
 #endif /* _LINUX_FUSE_H */

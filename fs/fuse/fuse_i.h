@@ -22,6 +22,7 @@
 #include <linux/rbtree.h>
 #include <linux/poll.h>
 #include <linux/workqueue.h>
+#include <linux/idr.h>
 
 /** Max number of pages that can be used in a single read request */
 #define FUSE_MAX_PAGES_PER_REQ 32
@@ -61,6 +62,12 @@ extern unsigned max_user_congthresh;
 struct fuse_forget_link {
 	struct fuse_forget_one forget_one;
 	struct fuse_forget_link *next;
+};
+
+/** FUSE passthrough: lower file registered by the daemon and the daemon's credentials */
+struct fuse_passthrough {
+	struct file *filp;
+	const struct cred *cred;
 };
 
 /** FUSE inode */
@@ -157,6 +164,9 @@ struct fuse_file {
 
 	/** Has flock been performed on this file? */
 	bool flock:1;
+
+	/** Passthrough lower file (filp == NULL: no passthrough) */
+	struct fuse_passthrough passthrough;
 };
 
 /** One input argument of a request */
@@ -557,6 +567,13 @@ struct fuse_conn {
 	/** Does the filesystem support asynchronous direct-IO submission? */
 	unsigned async_dio:1;
 
+	/** Android FUSE passthrough negotiated (FUSE_PASSTHROUGH) */
+	unsigned passthrough:1;
+
+	/** Lower files registered with FUSE_DEV_IOC_PASSTHROUGH_OPEN, not yet used by an open */
+	struct idr passthrough_req;
+	spinlock_t passthrough_req_lock;
+
 	/** The number of requests waiting for completion */
 	atomic_t num_waiting;
 
@@ -908,5 +925,20 @@ int fuse_write_inode(struct inode *inode, struct writeback_control *wbc);
 
 int fuse_do_setattr(struct inode *inode, struct iattr *attr,
 		    struct file *file);
+
+/* passthrough.c */
+int fuse_passthrough_open(struct fuse_conn *fc, int lower_fd);
+int fuse_passthrough_setup(struct fuse_conn *fc, struct fuse_file *ff,
+			   struct fuse_open_out *openarg);
+void fuse_passthrough_release(struct fuse_passthrough *passthrough);
+void fuse_passthrough_free_reqs(struct fuse_conn *fc);
+ssize_t fuse_passthrough_aio_read(struct kiocb *iocb, const struct iovec *iov,
+				  unsigned long nr_segs, loff_t pos);
+ssize_t fuse_passthrough_aio_write(struct kiocb *iocb, const struct iovec *iov,
+				   unsigned long nr_segs, loff_t pos);
+ssize_t fuse_passthrough_splice_read(struct file *in, loff_t *ppos,
+				     struct pipe_inode_info *pipe, size_t len,
+				     unsigned int flags);
+int fuse_passthrough_mmap(struct file *file, struct vm_area_struct *vma);
 
 #endif /* _FS_FUSE_I_H */
