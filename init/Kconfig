@@ -1472,6 +1472,25 @@ config MEMBARRIER
 
 	  If unsure, say Y.
 
+config PSI
+	bool "Pressure stall information tracking"
+	help
+	  Collect metrics that indicate how overcommitted the CPU, memory,
+	  and IO capacity are in the system (/proc/pressure/{cpu,memory,io},
+	  with poll() triggers used by Android's lmkd).
+
+	  Backport of the Android common 4.9/4.20 PSI plus the 5.2 trigger
+	  interface, system-wide only (no per-cgroup pressure files).
+
+config PSI_DEFAULT_DISABLED
+	bool "Require boot parameter to enable pressure stall information tracking"
+	default n
+	depends on PSI
+	help
+	  If set, pressure stall information tracking will be disabled
+	  per default but can be enabled through passing psi=1 on the
+	  kernel commandline during boot.
+
 config EMBEDDED
 	bool "Embedded system"
 	select EXPERT
