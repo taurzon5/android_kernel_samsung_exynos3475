@@ -141,6 +141,7 @@
 #include <net/netprio_cgroup.h>
 
 #include <linux/filter.h>
+#include <linux/sock_diag.h>
 
 #include <trace/events/sock.h>
 
@@ -1439,7 +1440,7 @@ struct sock *sk_alloc(struct net *net, int family, gfp_t priority,
 }
 EXPORT_SYMBOL(sk_alloc);
 
-static void __sk_free(struct sock *sk)
+void sk_destruct(struct sock *sk)
 {
 	struct sk_filter *filter;
 
@@ -1469,6 +1470,17 @@ static void __sk_free(struct sock *sk)
 	put_pid(sk->sk_peer_pid);
 	put_net(sock_net(sk));
 	sk_prot_free(sk->sk_prot_creator, sk);
+}
+
+static void __sk_free(struct sock *sk)
+{
+	/* with a SKNLGRP_*_DESTROY listener, destruction runs from a work
+	 * item after the notification was built (4.10)
+	 */
+	if (unlikely(sock_diag_has_destroy_listeners(sk)))
+		sock_diag_broadcast_destroy(sk);
+	else
+		sk_destruct(sk);
 }
 
 void sk_free(struct sock *sk)
@@ -1527,6 +1539,7 @@ struct sock *sk_clone_lock(const struct sock *sk, const gfp_t priority)
 		sock_copy(newsk, sk);
 
 		newsk->sk_prot_creator = sk->sk_prot;
+		atomic64_set(&newsk->sk_cookie, 0);
 
 		/* SANITY */
 		get_net(sock_net(newsk));

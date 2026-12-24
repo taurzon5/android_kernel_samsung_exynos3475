@@ -188,6 +188,7 @@ struct inet_timewait_sock *inet_twsk_alloc(const struct sock *sk, const int stat
 		tw->tw_num	    = inet->inet_num;
 		tw->tw_state	    = TCP_TIME_WAIT;
 		tw->tw_substate	    = state;
+		atomic64_set(&tw->tw_cookie, atomic64_read(&sk->sk_cookie));
 		tw->tw_sport	    = inet->inet_sport;
 		tw->tw_dport	    = inet->inet_dport;
 		tw->tw_family	    = sk->sk_family;

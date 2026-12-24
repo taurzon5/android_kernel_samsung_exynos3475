@@ -218,6 +218,7 @@ struct sock_common {
 	};
 	int			skc_tx_queue_mapping;
 	atomic_t		skc_refcnt;
+	atomic64_t		skc_cookie;	/* sock_gen_cookie() (4.1 backport) */
 	/* private: */
 	int                     skc_dontcopy_end[0];
 	/* public: */
@@ -310,6 +311,7 @@ struct sock {
 
 #define sk_dontcopy_begin	__sk_common.skc_dontcopy_begin
 #define sk_dontcopy_end		__sk_common.skc_dontcopy_end
+#define sk_cookie		__sk_common.skc_cookie
 #define sk_hash			__sk_common.skc_hash
 #define sk_family		__sk_common.skc_family
 #define sk_state		__sk_common.skc_state
@@ -1629,6 +1631,7 @@ extern int compat_sock_common_setsockopt(struct socket *sock, int level,
 		int optname, char __user *optval, unsigned int optlen);
 
 extern void sk_common_release(struct sock *sk);
+extern void sk_destruct(struct sock *sk);
 
 /*
  *	Default socket callbacks and setup code
