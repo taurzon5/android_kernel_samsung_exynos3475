@@ -61,6 +61,10 @@ struct mm_struct;
 #define SECURITY_CAP_AUDIT 1
 
 struct ctl_table;
+union bpf_attr;
+struct bpf_map;
+struct bpf_prog;
+struct bpf_prog_aux;
 struct audit_krule;
 struct user_namespace;
 struct timezone;
@@ -1401,6 +1405,16 @@ static inline void security_free_mnt_opts(struct security_mnt_opts *opts)
  */
 struct security_operations {
 	char name[SECURITY_NAME_MAX + 1];
+
+#ifdef CONFIG_BPF_SYSCALL
+	int (*bpf) (int cmd, union bpf_attr *attr, unsigned int size);
+	int (*bpf_map) (struct bpf_map *map, fmode_t fmode);
+	int (*bpf_prog) (struct bpf_prog *prog);
+	int (*bpf_map_alloc_security) (struct bpf_map *map);
+	void (*bpf_map_free_security) (struct bpf_map *map);
+	int (*bpf_prog_alloc_security) (struct bpf_prog_aux *aux);
+	void (*bpf_prog_free_security) (struct bpf_prog_aux *aux);
+#endif
 
 	int (*binder_set_context_mgr) (const struct cred *mgr);
 	int (*binder_transaction) (const struct cred *from, const struct cred *to);
@@ -3141,6 +3155,44 @@ static inline int yama_task_prctl(int option, unsigned long arg2,
 	return -ENOSYS;
 }
 #endif /* CONFIG_SECURITY_YAMA */
+
+#ifdef CONFIG_BPF_SYSCALL
+/* eBPF LSM hooks (backport from 4.15) */
+#ifdef CONFIG_SECURITY
+extern int security_bpf(int cmd, union bpf_attr *attr, unsigned int size);
+extern int security_bpf_map(struct bpf_map *map, fmode_t fmode);
+extern int security_bpf_prog(struct bpf_prog *prog);
+extern int security_bpf_map_alloc(struct bpf_map *map);
+extern void security_bpf_map_free(struct bpf_map *map);
+extern int security_bpf_prog_alloc(struct bpf_prog_aux *aux);
+extern void security_bpf_prog_free(struct bpf_prog_aux *aux);
+#else
+static inline int security_bpf(int cmd, union bpf_attr *attr, unsigned int size)
+{
+	return 0;
+}
+static inline int security_bpf_map(struct bpf_map *map, fmode_t fmode)
+{
+	return 0;
+}
+static inline int security_bpf_prog(struct bpf_prog *prog)
+{
+	return 0;
+}
+static inline int security_bpf_map_alloc(struct bpf_map *map)
+{
+	return 0;
+}
+static inline void security_bpf_map_free(struct bpf_map *map)
+{ }
+static inline int security_bpf_prog_alloc(struct bpf_prog_aux *aux)
+{
+	return 0;
+}
+static inline void security_bpf_prog_free(struct bpf_prog_aux *aux)
+{ }
+#endif /* CONFIG_SECURITY */
+#endif /* CONFIG_BPF_SYSCALL */
 
 #endif /* ! __LINUX_SECURITY_H */
 

@@ -356,6 +356,16 @@ config NET_CLS_FW
 	  To compile this code as a module, choose M here: the
 	  module will be called cls_fw.
 
+config NET_CLS_BPF
+	tristate "BPF-based classifier"
+	select NET_CLS
+	depends on BPF
+	---help---
+	  If you say Y here, you will be able to classify packets based on
+	  programmable BPF (JIT'ed) filters as an alternative to ematches:
+	  classic bytecode, or eBPF programs by fd with direct action
+	  (Android netd clat/tethering offload together with clsact).
+
 config NET_CLS_U32
 	tristate "Universal 32bit comparisons w/ hashing (U32)"
 	select NET_CLS

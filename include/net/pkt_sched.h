@@ -118,4 +118,11 @@ static inline unsigned int psched_mtu(const struct net_device *dev)
 	return dev->mtu + dev->hard_header_len;
 }
 
+#ifdef CONFIG_NET_CLS_ACT
+/* clsact egress hook (net/sched/sch_ingress.c, net/core/dev.c) */
+int clsact_egress_classify(struct Qdisc *sch, struct sk_buff *skb);
+void net_inc_egress_queue(void);
+void net_dec_egress_queue(void);
+#endif
+
 #endif

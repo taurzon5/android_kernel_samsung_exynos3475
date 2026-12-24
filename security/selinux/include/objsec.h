@@ -125,4 +125,8 @@ struct key_security_struct {
 
 extern unsigned int selinux_checkreqprot;
 
+struct bpf_security_struct {
+	u32 sid;	/* SID of the bpf object creator */
+};
+
 #endif /* _SELINUX_OBJSEC_H_ */

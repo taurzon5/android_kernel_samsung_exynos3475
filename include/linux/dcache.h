@@ -387,6 +387,27 @@ static inline int d_unhashed(struct dentry *dentry)
 	return hlist_bl_unhashed(&dentry->d_hash);
 }
 
+/* 4.0+ dentry accessors used by backported code (bpffs) */
+static inline struct inode *d_inode(const struct dentry *dentry)
+{
+	return dentry->d_inode;
+}
+
+static inline struct inode *d_backing_inode(const struct dentry *upper)
+{
+	return upper->d_inode;
+}
+
+static inline bool d_really_is_negative(const struct dentry *dentry)
+{
+	return dentry->d_inode == NULL;
+}
+
+static inline bool d_really_is_positive(const struct dentry *dentry)
+{
+	return dentry->d_inode != NULL;
+}
+
 static inline int d_unlinked(struct dentry *dentry)
 {
 	return d_unhashed(dentry) && !IS_ROOT(dentry);

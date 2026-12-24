@@ -90,6 +90,7 @@
 #include <linux/interrupt.h>
 #include <linux/if_ether.h>
 #include <linux/netdevice.h>
+#include <linux/filter.h>
 #include <linux/etherdevice.h>
 #include <linux/ethtool.h>
 #include <linux/notifier.h>
@@ -1667,7 +1668,7 @@ static inline bool is_skb_forwardable(struct net_device *dev,
  * we have to clear all information in the skb that could
  * impact namespace isolation.
  */
-int dev_forward_skb(struct net_device *dev, struct sk_buff *skb)
+static int ____dev_forward_skb(struct net_device *dev, struct sk_buff *skb)
 {
 	if (skb_shinfo(skb)->tx_flags & SKBTX_DEV_ZEROCOPY) {
 		if (skb_copy_ubufs(skb, GFP_ATOMIC)) {
@@ -1689,14 +1690,45 @@ int dev_forward_skb(struct net_device *dev, struct sk_buff *skb)
 	skb_dst_drop(skb);
 	skb->tstamp.tv64 = 0;
 	skb->pkt_type = PACKET_HOST;
-	skb->protocol = eth_type_trans(skb, dev);
+	return 0;
+}
+
+static void __dev_forward_skb_reset(struct sk_buff *skb)
+{
 	skb->mark = 0;
 	secpath_reset(skb);
 	nf_reset(skb);
 	nf_reset_trace(skb);
+}
+
+int dev_forward_skb(struct net_device *dev, struct sk_buff *skb)
+{
+	int ret = ____dev_forward_skb(dev, skb);
+
+	if (ret)
+		return ret;
+	skb->protocol = eth_type_trans(skb, dev);
+	__dev_forward_skb_reset(skb);
 	return netif_rx(skb);
 }
 EXPORT_SYMBOL_GPL(dev_forward_skb);
+
+/*
+ * dev_forward_skb_nomac - forward an skb without a link layer header
+ * (skb->protocol already set) to the RX path of an L3 device such as a
+ * tun or raw-IP interface; used by eBPF bpf_redirect(..., BPF_F_INGRESS)
+ * (4.14 __bpf_rx_skb_no_mac).
+ */
+int dev_forward_skb_nomac(struct net_device *dev, struct sk_buff *skb)
+{
+	int ret = ____dev_forward_skb(dev, skb);
+
+	if (ret)
+		return ret;
+	__dev_forward_skb_reset(skb);
+	return netif_rx(skb);
+}
+EXPORT_SYMBOL_GPL(dev_forward_skb_nomac);
 
 static inline int deliver_skb(struct sk_buff *skb,
 			      struct packet_type *pt_prev,
@@ -2764,8 +2796,9 @@ static void skb_update_prio(struct sk_buff *skb)
 #define skb_update_prio(skb)
 #endif
 
-static DEFINE_PER_CPU(int, xmit_recursion);
-#define RECURSION_LIMIT 10
+DEFINE_PER_CPU(int, xmit_recursion);
+EXPORT_SYMBOL(xmit_recursion);
+#define RECURSION_LIMIT XMIT_RECURSION_LIMIT
 
 /**
  *	dev_loopback_xmit - loop back @skb
@@ -2783,6 +2816,56 @@ int dev_loopback_xmit(struct sk_buff *skb)
 	return 0;
 }
 EXPORT_SYMBOL(dev_loopback_xmit);
+
+#ifdef CONFIG_NET_CLS_ACT
+/* clsact egress (4.5): only checked while a clsact qdisc exists */
+static struct static_key egress_needed __read_mostly = STATIC_KEY_INIT_FALSE;
+
+void net_inc_egress_queue(void)
+{
+	static_key_slow_inc(&egress_needed);
+}
+EXPORT_SYMBOL_GPL(net_inc_egress_queue);
+
+void net_dec_egress_queue(void)
+{
+	static_key_slow_dec(&egress_needed);
+}
+EXPORT_SYMBOL_GPL(net_dec_egress_queue);
+
+static struct sk_buff *sch_handle_egress(struct sk_buff *skb, int *ret,
+					 struct net_device *dev)
+{
+	struct netdev_queue *rxq = rcu_dereference_bh(dev->ingress_queue);
+	struct Qdisc *q;
+
+	if (!rxq)
+		return skb;
+	q = rcu_dereference_bh(rxq->qdisc);
+	if (!q || !(q->flags & TCQ_F_CLSACT))
+		return skb;
+
+	switch (clsact_egress_classify(q, skb)) {
+	case TC_ACT_SHOT:
+		*ret = NET_XMIT_DROP;
+		kfree_skb(skb);
+		return NULL;
+	case TC_ACT_STOLEN:
+		*ret = NET_XMIT_SUCCESS;
+		consume_skb(skb);
+		return NULL;
+	case TC_ACT_REDIRECT:
+		/* No need to push/pop skb's mac_header here on egress! */
+		skb_do_redirect(skb);
+		*ret = NET_XMIT_SUCCESS;
+		return NULL;
+	default:
+		break;
+	}
+
+	return skb;
+}
+#endif
 
 /**
  *	dev_queue_xmit - transmit a buffer
@@ -2825,12 +2908,17 @@ int dev_queue_xmit(struct sk_buff *skb)
 
 	skb_update_prio(skb);
 
-	txq = netdev_pick_tx(dev, skb);
-	q = rcu_dereference_bh(txq->qdisc);
-
 #ifdef CONFIG_NET_CLS_ACT
 	skb->tc_verd = SET_TC_AT(skb->tc_verd, AT_EGRESS);
+	if (static_key_false(&egress_needed)) {
+		skb = sch_handle_egress(skb, &rc, dev);
+		if (!skb)
+			goto out;
+	}
 #endif
+
+	txq = netdev_pick_tx(dev, skb);
+	q = rcu_dereference_bh(txq->qdisc);
 	trace_net_dev_queue(skb);
 	if (q->enqueue) {
 		rc = __dev_xmit_skb(skb, q, dev, txq);
@@ -3365,6 +3453,14 @@ static inline struct sk_buff *handle_ing(struct sk_buff *skb,
 	case TC_ACT_SHOT:
 	case TC_ACT_STOLEN:
 		kfree_skb(skb);
+		return NULL;
+	case TC_ACT_REDIRECT:
+		/* clsact + direct-action cls_bpf bpf_redirect(): the mac
+		 * header check was done by the helper, so push the L2 header
+		 * back before redirecting to another netdev (4.5)
+		 */
+		__skb_push(skb, skb->mac_len);
+		skb_do_redirect(skb);
 		return NULL;
 	}
 

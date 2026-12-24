@@ -1502,6 +1502,17 @@ config ASYNC_RAID6_TEST
 
 	  If unsure, say N.
 
+config TEST_BPF
+	bool "Test BPF filter functionality at boot"
+	depends on BPF && NET
+	default n
+	help
+	  Runs the upstream test_bpf vectors (classic and eBPF, interpreter or
+	  JIT depending on net.core.bpf_jit_enable) once at boot and prints a
+	  summary to the kernel log. Debug kernels only: it delays boot.
+
+	  If unsure, say N.
+
 source "samples/Kconfig"
 
 source "lib/Kconfig.kgdb"

@@ -9,6 +9,8 @@ obj-$(CONFIG_MMU)		+= fault-armv.o flush.o idmap.o ioremap.o \
 				   mmap.o pgd.o mmu.o
 ifeq ($(CONFIG_DEBUG_RODATA),y)
 obj-y				+= rodata.o
+else ifeq ($(CONFIG_BPF_JIT),y)
+obj-y				+= rodata.o
 else
 ifeq ($(CONFIG_USE_DIRECT_IS_CONTROL),y)
 obj-y				+= rodata.o

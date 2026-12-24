@@ -165,6 +165,25 @@ static inline void write_seqcount_end(seqcount_t *s)
  * After write_seqcount_barrier, no read-side seq operations will complete
  * successfully and see data older than this.
  */
+/*
+ * raw_read_seqcount_latch()/raw_write_seqcount_latch(): latch technique
+ * helpers (backport from 4.2, used by rbtree_latch / bpf kallsyms).
+ */
+static inline int raw_read_seqcount_latch(seqcount_t *s)
+{
+	int seq = ACCESS_ONCE(s->sequence);
+	/* Pairs with the first smp_wmb() in raw_write_seqcount_latch() */
+	smp_read_barrier_depends();
+	return seq;
+}
+
+static inline void raw_write_seqcount_latch(seqcount_t *s)
+{
+	smp_wmb();	/* prior stores before incrementing "sequence" */
+	s->sequence++;
+	smp_wmb();	/* increment "sequence" before following stores */
+}
+
 static inline void write_seqcount_barrier(seqcount_t *s)
 {
 	smp_wmb();
