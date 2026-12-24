@@ -19,6 +19,7 @@
 
 
 #include <linux/skbuff.h>
+#include <linux/u64_stats_sync.h>
 #include <linux/dmaengine.h>
 #include <net/sock.h>
 #include <net/inet_connection_sock.h>
@@ -157,6 +158,12 @@ struct tcp_sock {
  	u32	snd_sml;	/* Last byte of the most recently transmitted small packet */
 	u32	rcv_tstamp;	/* timestamp of last received ACK (for keepalives) */
 	u32	lsndtime;	/* timestamp of last sent data packet (for restart window) */
+	/* tcp_info counters (4.1/4.2 backport, read by Android NetworkStack's TCP data-stall check) */
+	u32	segs_in;	/* RFC4898 tcpEStatsPerfSegsIn: segments received */
+	u32	segs_out;	/* RFC4898 tcpEStatsPerfSegsOut: segments sent, incl. retransmits */
+	struct u64_stats_sync syncp; /* protects the two 64-bit counters (32-bit readers) */
+	u64	bytes_received;	/* RFC4898 tcpEStatsAppHCThruOctetsReceived */
+	u64	bytes_acked;	/* RFC4898 tcpEStatsAppHCThruOctetsAcked */
 
 	u32	tsoffset;	/* timestamp offset */
 
