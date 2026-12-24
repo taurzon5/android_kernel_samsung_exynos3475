@@ -783,27 +783,27 @@ static const struct exynos_tmu_registers exynos3475_tmu_registers = {
 	.second_point_trim = 85, \
 	.default_temp_offset = 25, \
 	.freq_tab[0] = { \
-		.freq_clip_max = 1100 * 1000, \
+		.freq_clip_max = 1105 * 1000, \
 		.temp_level = 76, \
 	}, \
 	.freq_tab[1] = { \
-		.freq_clip_max = 1100 * 1000, \
+		.freq_clip_max = 1105 * 1000, \
 		.temp_level = 81, \
 	}, \
 	.freq_tab[2] = { \
-		.freq_clip_max = 1000 * 1000, \
+		.freq_clip_max = 1001 * 1000, \
 		.temp_level = 86, \
 	}, \
 	.freq_tab[3] = { \
-		.freq_clip_max = 800 * 1000, \
+		.freq_clip_max = 806 * 1000, \
 		.temp_level = 91, \
 	}, \
 	.freq_tab[4] = { \
-		.freq_clip_max = 600 * 1000, \
+		.freq_clip_max = 598 * 1000, \
 		.temp_level = 96, \
 	}, \
 	.freq_tab[5] = { \
-		.freq_clip_max = 400 * 1000, \
+		.freq_clip_max = 403 * 1000, \
 		.temp_level = 101, \
 	}, \
 	.freq_tab_count = 6, \
