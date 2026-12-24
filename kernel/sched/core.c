@@ -7087,8 +7087,13 @@ void __init sched_init(void)
 	int i, j;
 	unsigned long alloc_size = 0, ptr;
 
+#ifdef CONFIG_FAIR_GROUP_SCHED
 	sec_gaf_supply_rqinfo(offsetof(struct rq, curr),
  				 offsetof(struct cfs_rq, rq));
+#else
+	/* cfs_rq->rq only exists with group scheduling (Samsung ramdump helper info only) */
+	sec_gaf_supply_rqinfo(offsetof(struct rq, curr), 0);
+#endif
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	alloc_size += 2 * nr_cpu_ids * sizeof(void **);
