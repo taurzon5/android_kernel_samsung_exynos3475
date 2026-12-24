@@ -1423,6 +1423,10 @@ struct task_struct {
 #ifdef CONFIG_CGROUPS
 	/* Control Group info protected by css_set_lock */
 	struct css_set __rcu *cgroups;
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	/* frozen through a cgroup2 compat cgroup.freeze (killable, see kernel/freezer.c) */
+	bool cgroup2_frozen;
+#endif
 	/* cg_list protected by css_set_lock and tsk->alloc_lock */
 	struct list_head cg_list;
 #endif

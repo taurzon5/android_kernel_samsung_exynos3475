@@ -27,6 +27,7 @@
  */
 
 #include <linux/cgroup.h>
+#include <linux/freezer.h>
 #include <linux/cred.h>
 #include <linux/ctype.h>
 #include <linux/errno.h>
@@ -1339,6 +1340,10 @@ static int cgroup_remount(struct super_block *sb, int *flags, char *data)
 	struct cgroup_sb_opts opts;
 	unsigned long added_mask, removed_mask;
 
+	/* the cgroup2 compat hierarchy has no options, see cgroup2_mount() */
+	if (!strcmp(sb->s_type->name, "cgroup2"))
+		return 0;
+
 	if (root->flags & CGRP_ROOT_SANE_BEHAVIOR) {
 		pr_err("cgroup: sane_behavior: remount is not allowed\n");
 		return -EINVAL;
@@ -1780,6 +1785,242 @@ static struct file_system_type cgroup_fs_type = {
 	.kill_sb = cgroup_kill_sb,
 };
 
+#ifdef CONFIG_CGROUP_V2_COMPAT
+/*
+ * "cgroup2" compatibility filesystem for Android 12+ userspace.
+ *
+ * It is a named hierarchy without controllers ("none,name=cgroup2") on the
+ * 3.10 cgroup core, mounted through its own filesystem type so that the
+ * superblock type (and so the SELinux genfs label and /proc/mounts) is
+ * "cgroup2". Without controllers, cgroup_allow_attach() leaves moving tasks
+ * to the file permissions of cgroup.procs, and a cgroup's files belong to
+ * whoever created it. Unlike v2, write access to the common ancestor is not
+ * checked: whoever can write a cgroup.procs can move any task there. Mount
+ * options are ignored.
+ */
+#define CGROUP2_COMPAT_NAME "cgroup2"
+
+static struct dentry *cgroup2_mount(struct file_system_type *fs_type,
+				    int flags, const char *unused_dev_name,
+				    void *data)
+{
+	char opts[] = "none,name=" CGROUP2_COMPAT_NAME;
+	struct dentry *root;
+
+	root = cgroup_mount(fs_type, flags, unused_dev_name, opts);
+	if (!IS_ERR(root))
+		root->d_sb->s_magic = CGROUP2_SUPER_MAGIC;	/* statfs() like v2 */
+	return root;
+}
+
+static struct file_system_type cgroup2_fs_type = {
+	.name = "cgroup2",
+	.mount = cgroup2_mount,
+	.kill_sb = cgroup_kill_sb,
+};
+
+static bool cgroup_root_is_v2(struct cgroupfs_root *root)
+{
+	return root->sb && root->sb->s_type == &cgroup2_fs_type;
+}
+
+#ifdef CONFIG_FREEZER
+/*
+ * "cgroup.freeze" for the cgroup2 compat hierarchy (Android 12 CachedAppOptimizer: task profile
+ * "Frozen" writes 1 to uid_X/pid_Y/cgroup.freeze, "Unfrozen" writes 0; isFreezerSupported() reads
+ * the file of system_server's own group and expects '0' or '1').
+ *
+ * No freezer controller exists here, so the state lives in struct cgroup (v2_freeze = written,
+ * v2_e_freeze = effective incl. ancestors) and each task of an effectively frozen group carries
+ * task->cgroup2_frozen, which freezing_slow_path() honours like the v1 freezer's state. Like
+ * cgroup v2 (and unlike the v1 freezer), such tasks stay killable: __refrigerator() sleeps
+ * TASK_INTERRUPTIBLE for them and freezing() is false once SIGKILL is queued, so the in-kernel
+ * low memory killer can still reclaim frozen cached apps. Each effectively frozen group holds one
+ * system_freezing_cnt reference, as each FREEZING v1 freezer cgroup does.
+ *
+ * Tasks join the state on attach (cgroup2_freeze_attach), on fork (cgroup2_post_fork, child
+ * linked first, then state read under css_set_lock: a concurrent (un)freeze writes v2_e_freeze
+ * under the write lock before walking the tasks, so either the walk sees the child or the
+ * child sees the new state) and new groups inherit the parent's effective state.
+ */
+static int cgroup2_frozen_groups;	/* groups with v2_e_freeze (W: cgroup_mutex + css_set_lock) */
+
+static void cgroup2_set_task_frozen(struct task_struct *t, bool freeze)
+{
+	if (t->flags & PF_KTHREAD)
+		return;
+	if (freeze) {
+		t->cgroup2_frozen = true;
+		freeze_task(t);
+	} else if (t->cgroup2_frozen) {
+		t->cgroup2_frozen = false;
+		__thaw_task(t);
+	}
+}
+
+/* cgroup_mutex held */
+static void cgroup2_freeze_update_one(struct cgroup *c)
+{
+	bool e = c->v2_freeze || (c->parent && c->parent->v2_e_freeze);
+	struct cgroup_iter it;
+	struct task_struct *t;
+
+	if (e == c->v2_e_freeze)
+		return;
+
+	if (e)
+		atomic_inc(&system_freezing_cnt);
+	write_lock(&css_set_lock);
+	c->v2_e_freeze = e;
+	cgroup2_frozen_groups += e ? 1 : -1;
+	write_unlock(&css_set_lock);
+
+	cgroup_iter_start(c, &it);
+	while ((t = cgroup_iter_next(c, &it)))
+		cgroup2_set_task_frozen(t, e);
+	cgroup_iter_end(c, &it);
+
+	if (!e)
+		atomic_dec(&system_freezing_cnt);
+}
+
+/* cgroup_mutex held: recompute and apply @cgrp and its descendants, parents first */
+static void cgroup2_freeze_update(struct cgroup *cgrp)
+{
+	struct cgroup *pos;
+
+	cgroup2_freeze_update_one(cgrp);
+	rcu_read_lock();
+	cgroup_for_each_descendant_pre(pos, cgrp)
+		cgroup2_freeze_update_one(pos);
+	rcu_read_unlock();
+}
+
+static u64 cgroup2_freeze_read(struct cgroup *cgrp, struct cftype *cft)
+{
+	return cgrp->v2_freeze;
+}
+
+static int cgroup2_freeze_write(struct cgroup *cgrp, struct cftype *cft, u64 val)
+{
+	if (val > 1)
+		return -ERANGE;
+	if (!cgroup_lock_live_group(cgrp))
+		return -ENODEV;
+	if (cgrp->v2_freeze != !!val) {
+		cgrp->v2_freeze = !!val;
+		cgroup2_freeze_update(cgrp);
+	}
+	mutex_unlock(&cgroup_mutex);
+	return 0;
+}
+
+static struct cftype cgroup2_files[] = {
+	{
+		.name = "cgroup.freeze",
+		.flags = CFTYPE_NOT_ON_ROOT,
+		.read_u64 = cgroup2_freeze_read,
+		.write_u64 = cgroup2_freeze_write,
+	},
+	{ }	/* terminate */
+};
+
+/* cgroup_mutex held, tasks already migrated to @cgrp */
+static void cgroup2_freeze_attach(struct cgroup *cgrp, struct task_struct *t)
+{
+	cgroup2_set_task_frozen(t, cgrp->v2_e_freeze);
+}
+
+/* cgroup_mutex held, @cgrp linked under its parent */
+static void cgroup2_freeze_create(struct cgroup *cgrp)
+{
+	if (cgrp->parent && cgrp->parent->v2_e_freeze)
+		cgroup2_freeze_update_one(cgrp);
+}
+
+/* cgroup_mutex held, @cgrp empty and about to go */
+static void cgroup2_freeze_destroy(struct cgroup *cgrp)
+{
+	if (!cgrp->v2_e_freeze)
+		return;
+	write_lock(&css_set_lock);
+	cgrp->v2_e_freeze = false;
+	cgroup2_frozen_groups--;
+	write_unlock(&css_set_lock);
+	atomic_dec(&system_freezing_cnt);
+}
+
+static void cgroup2_post_fork(struct task_struct *child)
+{
+	struct cg_cgroup_link *link;
+	bool e = false;
+
+	read_lock(&css_set_lock);
+	if (cgroup2_frozen_groups) {
+		list_for_each_entry(link, &child->cgroups->cg_links, cg_link_list) {
+			if (cgroup_root_is_v2(link->cgrp->root)) {
+				e = link->cgrp->v2_e_freeze;
+				break;
+			}
+		}
+	}
+	/* dup_task_struct() copied the parent's flag */
+	if (e)
+		cgroup2_set_task_frozen(child, true);
+	else
+		child->cgroup2_frozen = false;
+	read_unlock(&css_set_lock);
+}
+#else /* !CONFIG_FREEZER */
+static struct cftype cgroup2_files[] = { { } };
+static inline void cgroup2_freeze_attach(struct cgroup *cgrp, struct task_struct *t) { }
+static inline void cgroup2_freeze_create(struct cgroup *cgrp) { }
+static inline void cgroup2_freeze_destroy(struct cgroup *cgrp) { }
+static inline void cgroup2_post_fork(struct task_struct *child) { }
+#endif /* CONFIG_FREEZER */
+
+/**
+ * cgroup_get_from_fd - get the cgroup of a cgroup2 directory fd
+ * @fd: fd of a directory in a cgroup2 mount
+ *
+ * Returns the cgroup with a reference on its dentry (drop it with
+ * cgroup_put()) or an ERR_PTR.
+ */
+struct cgroup *cgroup_get_from_fd(int fd)
+{
+	struct file *f;
+	struct dentry *dentry;
+	struct cgroup *cgrp;
+
+	f = fget(fd);
+	if (!f)
+		return ERR_PTR(-EBADF);
+
+	dentry = f->f_dentry;
+	if (dentry->d_sb->s_type != &cgroup2_fs_type ||
+	    !dentry->d_inode || !S_ISDIR(dentry->d_inode->i_mode) ||
+	    dentry->d_inode->i_op != &cgroup_dir_inode_operations) {
+		fput(f);
+		return ERR_PTR(-EBADF);
+	}
+
+	cgrp = __d_cgrp(dentry);
+	dget(cgrp->dentry);
+	fput(f);
+	return cgrp;
+}
+
+void cgroup_put(struct cgroup *cgrp)
+{
+	dput(cgrp->dentry);
+}
+#else
+static inline bool cgroup_root_is_v2(struct cgroupfs_root *root)
+{
+	return false;
+}
+#endif /* CONFIG_CGROUP_V2_COMPAT */
+
 static struct kobject *cgroup_kobj;
 
 /**
@@ -2070,6 +2311,16 @@ static int cgroup_attach_task(struct cgroup *cgrp, struct task_struct *tsk,
 		cgroup_task_migrate(tc->cgrp, tc->task, tc->cg);
 	}
 	/* nothing is sensitive to fork() after this point. */
+
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	/* cgroup.freeze state of the destination (no controller ->attach to do it) */
+	if (cgroup_root_is_v2(root)) {
+		for (i = 0; i < group_size; i++) {
+			tc = flex_array_get(group, i);
+			cgroup2_freeze_attach(cgrp, tc->task);
+		}
+	}
+#endif
 
 	/*
 	 * step 4: do subsystem attach callbacks.
@@ -4068,6 +4319,13 @@ static int cgroup_populate_dir(struct cgroup *cgrp, bool base_files,
 		err = cgroup_addrm_files(cgrp, NULL, files, true);
 		if (err < 0)
 			return err;
+#ifdef CONFIG_CGROUP_V2_COMPAT
+		if (cgroup_root_is_v2(cgrp->root)) {
+			err = cgroup_addrm_files(cgrp, NULL, cgroup2_files, true);
+			if (err < 0)
+				return err;
+		}
+#endif
 	}
 
 	/* process cftsets of each subsystem */
@@ -4250,6 +4508,10 @@ static long cgroup_create(struct cgroup *parent, struct dentry *dentry,
 	/* allocation complete, commit to creation */
 	list_add_tail(&cgrp->allcg_node, &root->allcg_list);
 	list_add_tail_rcu(&cgrp->sibling, &cgrp->parent->children);
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	if (cgroup_root_is_v2(root))
+		cgroup2_freeze_create(cgrp);
+#endif
 	root->number_of_cgroups++;
 
 	/* each css holds a ref to the cgroup's dentry */
@@ -4328,6 +4590,9 @@ static int cgroup_destroy_locked(struct cgroup *cgrp)
 
 	if (atomic_read(&cgrp->count) || !list_empty(&cgrp->children))
 		return -EBUSY;
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	cgroup2_freeze_destroy(cgrp);
+#endif
 
 	/*
 	 * Block new css_tryget() by deactivating refcnt and mark @cgrp
@@ -4721,6 +4986,15 @@ int __init cgroup_init(void)
 		goto out;
 	}
 
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	err = register_filesystem(&cgroup2_fs_type);
+	if (err < 0) {
+		unregister_filesystem(&cgroup_fs_type);
+		kobject_put(cgroup_kobj);
+		goto out;
+	}
+#endif
+
 	proc_create("cgroups", 0, NULL, &proc_cgroupstats_operations);
 
 out:
@@ -4787,13 +5061,19 @@ int proc_cgroup_show(struct seq_file *m, void *v)
 		struct cgroup *cgrp;
 		int count = 0;
 
-		seq_printf(m, "%d:", root->hierarchy_id);
-		for_each_subsys(root, ss)
-			seq_printf(m, "%s%s", count++ ? "," : "", ss->name);
-		if (strlen(root->name))
-			seq_printf(m, "%sname=%s", count ? "," : "",
-				   root->name);
-		seq_putc(m, ':');
+		if (cgroup_root_is_v2(root)) {
+			/* cgroup v2 format: "0::<path>" */
+			seq_puts(m, "0::");
+		} else {
+			seq_printf(m, "%d:", root->hierarchy_id);
+			for_each_subsys(root, ss)
+				seq_printf(m, "%s%s", count++ ? "," : "",
+					   ss->name);
+			if (strlen(root->name))
+				seq_printf(m, "%sname=%s", count ? "," : "",
+					   root->name);
+			seq_putc(m, ':');
+		}
 		cgrp = task_cgroup_from_root(tsk, root);
 		retval = cgroup_path(cgrp, buf, PAGE_SIZE);
 		if (retval < 0)
@@ -4905,6 +5185,11 @@ void cgroup_post_fork(struct task_struct *child)
 		task_unlock(child);
 		write_unlock(&css_set_lock);
 	}
+
+#ifdef CONFIG_CGROUP_V2_COMPAT
+	/* after linking: see the cgroup.freeze comment in the cgroup2 compat block */
+	cgroup2_post_fork(child);
+#endif
 
 	/*
 	 * Call ss->fork().  This must happen after @child is linked on
