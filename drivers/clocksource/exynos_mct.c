@@ -174,7 +174,7 @@ static notrace u32 exynos4_read_sched_clock(void)
 	return __raw_readl(reg_base + EXYNOS4_MCT_G_CNT_L);
 }
 
-static cycle_t exynos4_frc_read(struct clocksource *cs)
+static cycle_t notrace exynos4_frc_read(struct clocksource *cs)
 {
 	/* Exynos series supports only 32bit clocksource */
 	return (cycle_t)exynos4_read_sched_clock();

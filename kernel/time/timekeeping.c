@@ -198,6 +198,123 @@ static inline s64 timekeeping_get_ns_raw(struct timekeeper *tk)
 	return nsec + get_arch_timeoffset();
 }
 
+/*
+ * Fast, lock-free timekeeper snapshot (after 3.17 "timekeeping: Provide
+ * fast and NMI safe access to CLOCK_MONOTONIC" and 4.10 "timekeeping: Add
+ * a fast and NMI safe boot clock"). The writer keeps two copies and flips
+ * a sequence count between updating them (a latch), so a reader that
+ * interrupts the writer on the same CPU reads the other, consistent copy
+ * instead of spinning: trace clocks can run inside the timekeeping write
+ * section.
+ */
+struct tk_fast_base {
+	struct clocksource	*clock;		/* NULL until timekeeping_init */
+	cycle_t			cycle_last;
+	cycle_t			mask;
+	u32			mult;		/* NTP-adjusted, as tk->mult */
+	u32			shift;
+	u32			raw_mult;	/* clocksource mult/shift */
+	u32			raw_shift;
+	u64			xtime_nsec;	/* shifted ns, as tk->xtime_nsec */
+	u64			base_mono;	/* ns at cycle_last, w/o xtime_nsec */
+	u64			base_boot;
+	u64			base_raw;
+	int			halted;		/* timekeeping suspended */
+};
+
+static struct {
+	unsigned int		seq;
+	struct tk_fast_base	base[2];
+} tk_fast ____cacheline_aligned;
+
+enum { TK_FAST_MONO, TK_FAST_BOOT, TK_FAST_RAW };
+
+static void tk_fast_fill(struct tk_fast_base *b, struct timekeeper *tk)
+{
+	struct clocksource *clock = tk->clock;
+
+	b->clock = clock;
+	b->cycle_last = tk->cycle_last;
+	b->mask = clock->mask;
+	b->mult = tk->mult;
+	b->shift = tk->shift;
+	b->raw_mult = clock->mult;
+	b->raw_shift = clock->shift;
+	b->xtime_nsec = tk->xtime_nsec;
+	b->base_mono = (u64)(tk->xtime_sec + tk->wall_to_monotonic.tv_sec) *
+			NSEC_PER_SEC + tk->wall_to_monotonic.tv_nsec;
+	b->base_boot = b->base_mono + timespec_to_ns(&tk->total_sleep_time);
+	b->base_raw = timespec_to_ns(&tk->raw_time);
+	b->halted = timekeeping_suspended;
+}
+
+/* must hold timekeeper_lock */
+static void update_fast_timekeeper(struct timekeeper *tk)
+{
+	/* readers go to base[1] while base[0] is rewritten ... */
+	smp_wmb();
+	tk_fast.seq++;
+	smp_wmb();
+	tk_fast_fill(&tk_fast.base[0], tk);
+	/* ... and back to base[0] while base[1] catches up */
+	smp_wmb();
+	tk_fast.seq++;
+	smp_wmb();
+	tk_fast.base[1] = tk_fast.base[0];
+}
+
+static __always_inline u64 tk_fast_ns(struct tk_fast_base *b, int which)
+{
+	struct clocksource *clock = ACCESS_ONCE(b->clock);
+	cycle_t delta = 0;
+
+	if (!clock)
+		return 0;
+	if (!b->halted)
+		delta = (clock->read(clock) - b->cycle_last) & b->mask;
+
+	if (which == TK_FAST_RAW)
+		return b->base_raw + ((delta * b->raw_mult) >> b->raw_shift) +
+			get_arch_timeoffset();
+
+	return (which == TK_FAST_BOOT ? b->base_boot : b->base_mono) +
+		((delta * b->mult + b->xtime_nsec) >> b->shift) +
+		get_arch_timeoffset();
+}
+
+static __always_inline u64 __ktime_get_fast_ns(int which)
+{
+	unsigned int seq;
+	u64 now;
+
+	do {
+		seq = ACCESS_ONCE(tk_fast.seq);
+		smp_rmb();
+		now = tk_fast_ns(&tk_fast.base[seq & 1], which);
+		smp_rmb();
+	} while (unlikely(ACCESS_ONCE(tk_fast.seq) != seq));
+
+	return now;
+}
+
+u64 notrace ktime_get_mono_fast_ns(void)
+{
+	return __ktime_get_fast_ns(TK_FAST_MONO);
+}
+EXPORT_SYMBOL_GPL(ktime_get_mono_fast_ns);
+
+u64 notrace ktime_get_raw_fast_ns(void)
+{
+	return __ktime_get_fast_ns(TK_FAST_RAW);
+}
+EXPORT_SYMBOL_GPL(ktime_get_raw_fast_ns);
+
+u64 notrace ktime_get_boot_fast_ns(void)
+{
+	return __ktime_get_fast_ns(TK_FAST_BOOT);
+}
+EXPORT_SYMBOL_GPL(ktime_get_boot_fast_ns);
+
 static RAW_NOTIFIER_HEAD(pvclock_gtod_chain);
 
 static void update_pvclock_gtod(struct timekeeper *tk)
@@ -249,6 +366,7 @@ static void timekeeping_update(struct timekeeper *tk, bool clearntp, bool mirror
 	}
 	update_vsyscall(tk);
 	update_pvclock_gtod(tk);
+	update_fast_timekeeper(tk);
 
 	if (mirror)
 		memcpy(&shadow_timekeeper, &timekeeper, sizeof(timekeeper));
@@ -816,6 +934,7 @@ void __init timekeeping_init(void)
 	tk_set_sleep_time(tk, tmp);
 
 	memcpy(&shadow_timekeeper, &timekeeper, sizeof(timekeeper));
+	update_fast_timekeeper(tk);
 
 	write_seqcount_end(&timekeeper_seq);
 	raw_spin_unlock_irqrestore(&timekeeper_lock, flags);
